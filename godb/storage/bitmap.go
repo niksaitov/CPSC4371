@@ -41,12 +41,32 @@ func AsBitmap(data []byte, numBits int) Bitmap {
 // SetBit sets the bit at index i to the given value.
 // Returns the previous value of the bit.
 func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
-	panic("unimplemented")
+	// panic("unimplemented")
+	wordIndex := i / 64
+	bitIndex := i % 64
+
+	mask := uint64(1) << bitIndex
+
+	originalValue = (b.words[wordIndex] & mask) != 0
+	
+	if on{
+		b.words[wordIndex] = b.words[wordIndex] | mask
+	} else{
+		b.words[wordIndex] = b.words[wordIndex] &^ mask
+	}
+
+	return originalValue
 }
 
 // LoadBit returns the value of the bit at index i.
 func (b *Bitmap) LoadBit(i int) bool {
-	panic("unimplemented")
+	// panic("unimplemented")
+	wordIndex := i / 64
+	bitIndex := i % 64
+
+	mask := uint64(1) << bitIndex
+
+	return (b.words[wordIndex] & mask) != 0
 }
 
 // FindFirstZero searches for the first bit set to 0 (false) in the bitmap.
@@ -56,5 +76,19 @@ func (b *Bitmap) LoadBit(i int) bool {
 //
 // Returns the index of the first zero bit found, or -1 if the bitmap is entirely full.
 func (b *Bitmap) FindFirstZero(startHint int) int {
-	panic("unimplemented")
+	bitmapIndex := startHint
+	
+	for i:=0; i<b.numBits; i++ {
+		wordIndex := bitmapIndex / 64
+		bitIndex := bitmapIndex % 64
+		mask := uint64(1) << bitIndex
+
+		if (b.words[wordIndex] & mask) == 0 {
+			return bitmapIndex
+		} else {
+			bitmapIndex = (bitmapIndex + 1) % b.numBits
+		}
+
+	}
+	return -1
 }
