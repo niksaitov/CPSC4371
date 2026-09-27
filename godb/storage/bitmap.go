@@ -51,7 +51,7 @@ func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
 	var bitmask uint64 = 0b1 << uint64(wordOffset)
 
 	originalValue = (b.words[wordIdx] & bitmask) != 0
-	
+
 	if on {
 		b.words[wordIdx] |= bitmask
 	} else {
@@ -79,7 +79,7 @@ func (b *Bitmap) FindFirstZero(startHint int) int {
 
 	// Ensure caller provides adequate start hint.
 	common.Assert(startHint >= 0 && startHint < b.numBits, "Start hint must be in [0, numBits)")
-	
+
 	idx := b.scanBits(startHint, b.numBits)
 	if idx < 0 {
 		idx = b.scanBits(0, startHint)
@@ -92,9 +92,9 @@ func (b *Bitmap) FindFirstZero(startHint int) int {
 // Uses single cycle compiler intrinsics.
 // If no 0's found, returns -1.
 func (b *Bitmap) scanBits(lo int, hi int) int {
-	
+
 	if lo >= hi {
-		return  -1
+		return -1
 	}
 
 	var loIdx int = lo / 64
@@ -106,7 +106,7 @@ func (b *Bitmap) scanBits(lo int, hi int) int {
 	// Instead of looking for 0s, look for first 1 in the inverted word.
 	invWord := ^b.words[loIdx] & (math.MaxUint64 << loOff)
 	if invWord != 0 {
-		idx := loIdx * 64 + bits.TrailingZeros64(invWord)
+		idx := loIdx*64 + bits.TrailingZeros64(invWord)
 		if idx < hi {
 			return idx
 		}
@@ -114,13 +114,13 @@ func (b *Bitmap) scanBits(lo int, hi int) int {
 		return -1
 	}
 
-	for wordIdx, word := range b.words[loIdx + 1 : hiIdx] {
+	for wordIdx, word := range b.words[loIdx+1 : hiIdx] {
 		invWord := ^word
 		if invWord == 0 {
 			continue
 		}
 
-		idx := (loIdx + 1 + wordIdx) * 64 + bits.TrailingZeros64(invWord)
+		idx := (loIdx+1+wordIdx)*64 + bits.TrailingZeros64(invWord)
 		if idx < hi {
 			return idx
 		}
