@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/indexing"
 	"mit.edu/dsg/godb/planner"
 	"mit.edu/dsg/godb/storage"
@@ -11,32 +12,67 @@ import (
 // (e.g., "SELECT * FROM users WHERE id = 5").
 type IndexLookupExecutor struct {
 	// Fill me in!
+	plan *planner.IndexLookupNode
+	idx  indexing.Index
+	th   *TableHeap
+	ctx  *ExecutorContext
+	rids []common.RecordID // matching rids, fetched in Init
+	pos  int               // index of the next rid to read
+	buf  []byte
+	cur  storage.Tuple
+	err  error
 }
 
 func NewIndexLookupExecutor(plan *planner.IndexLookupNode, index indexing.Index, tableHeap *TableHeap) *IndexLookupExecutor {
-	panic("unimplemented")
+	return &IndexLookupExecutor{
+		plan: plan,
+		idx:  index,
+		th:   tableHeap,
+		buf:  make([]byte, tableHeap.desc.BytesPerTuple()),
+	}
 }
 
 func (e *IndexLookupExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	return e.plan
 }
 
 func (e *IndexLookupExecutor) Init(ctx *ExecutorContext) error {
-	panic("unimplemented")
+
+	e.ctx = ctx
+	e.err = nil
+	e.pos = 0
+
+	// reuse the rid buffer across Init calls
+	e.rids, e.err = e.idx.ScanKey(e.plan.EqualityKey, e.rids[:0], ctx.txn)
+	return e.err
 }
 
 func (e *IndexLookupExecutor) Next() bool {
-	panic("unimplemented")
+	if e.err != nil || e.pos >= len(e.rids) {
+		return false
+	}
+
+	rid := e.rids[e.pos]
+	e.pos++
+	if err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate); err != nil {
+		e.err = err
+		return false
+	}
+	e.cur = storage.FromRawTuple(e.buf, e.th.desc, rid)
+	return true
 }
 
 func (e *IndexLookupExecutor) Current() storage.Tuple {
-	panic("unimplemented")
+	return e.cur
 }
 
 func (e *IndexLookupExecutor) Close() error {
-	panic("unimplemented")
+	// no iterator to release; just drop the fetched rids
+	e.rids = e.rids[:0]
+	e.pos = 0
+	return nil
 }
 
 func (e *IndexLookupExecutor) Error() error {
-	panic("unimplemented")
+	return e.err
 }
