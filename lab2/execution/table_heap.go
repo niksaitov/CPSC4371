@@ -31,10 +31,11 @@ type TableHeap struct {
 // NewTableHeap creates a TableHeap and performs a metadata scan to initialize stats.
 func NewTableHeap(table *catalog.Table, bufferPool *storage.BufferPool, logManager storage.LogManager, lockManager *transaction.LockManager) (*TableHeap, error) {
 
+	// Allow lockManager to be nil for basic executor tests.
+	// LATER TODO: check if lockManager is allowed to be null in later labs.
 	if table == nil ||
 		bufferPool == nil ||
-		logManager == nil ||
-		lockManager == nil {
+		logManager == nil {
 		return nil, errors.New(
 			"NewTableHeap: nil argument")
 	}
@@ -289,7 +290,6 @@ func (tableHeap *TableHeap) Iterator(txn *transaction.TransactionContext, mode t
 
 // TableHeapIterator iterates over all valid (allocated and non-deleted) tuples in the heap.
 type TableHeapIterator struct {
-	// Fill me in!
 	tableHeap   *TableHeap
 	currentPage *storage.PageFrame
 	rid         common.RecordID
@@ -311,7 +311,7 @@ func (it *TableHeapIterator) Next() bool {
 
 	for {
 
-		//fiorst pin a page
+		//first pin a page
 		if it.currentPage == nil {
 
 			//if this case runs, it has scanned through all pages
