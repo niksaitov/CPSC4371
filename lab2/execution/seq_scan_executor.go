@@ -12,7 +12,7 @@ type SeqScanExecutor struct {
 	iter TableHeapIterator
 	plan *planner.SeqScanNode
 	buf  []byte
-	cur storage.Tuple
+	cur  storage.Tuple
 }
 
 // NewSeqScanExecutor creates a new SeqScanExecutor.
@@ -26,13 +26,14 @@ func NewSeqScanExecutor(plan *planner.SeqScanNode, tableHeap *TableHeap) *SeqSca
 }
 
 func (e *SeqScanExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	return e.plan
 }
 
 func (e *SeqScanExecutor) Init(context *ExecutorContext) error {
 
 	if !e.iter.IsNil() {
 		e.iter.Close()
+		e.iter = TableHeapIterator{}
 	}
 
 	iter, err := e.th.Iterator(context.txn, e.plan.Mode, e.buf)
@@ -50,8 +51,8 @@ func (e *SeqScanExecutor) Next() bool {
 	}
 
 	e.cur = storage.FromRawTuple(
-		e.iter.CurrentTuple(), 
-		e.th.StorageSchema(), 
+		e.iter.CurrentTuple(),
+		e.th.StorageSchema(),
 		e.iter.CurrentRID(),
 	)
 
