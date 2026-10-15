@@ -40,12 +40,17 @@ func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
 	e.err = nil
 
 	if e.iter != nil {
-		e.iter.Close()
+		err := e.iter.Close()
 		e.iter = nil
+		if err != nil {
+			e.err = err
+			return err
+		}
 	}
 
 	iter, err := e.idx.Scan(e.plan.StartKey, e.plan.Direction, ctx.txn)
 	if err != nil {
+		e.err = err
 		return err
 	}
 	e.iter = iter
@@ -53,7 +58,8 @@ func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
 }
 
 func (e *IndexScanExecutor) Next() bool {
-	if e.err != nil {
+	// No live iterator: Init not called, failed, or already closed.
+	if e.err != nil || e.iter == nil {
 		return false
 	}
 	if !e.iter.Next() {
@@ -80,6 +86,9 @@ func (e *IndexScanExecutor) Close() error {
 	}
 	err := e.iter.Close()
 	e.iter = nil
+	if err != nil && e.err == nil {
+		e.err = err
+	}
 	return err
 }
 
