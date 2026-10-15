@@ -20,6 +20,12 @@ type PageFrame struct {
 	// PageLatch protects the content of the page from concurrent access.
 	PageLatch sync.RWMutex
 	// Hint: You will need to add fields and synchronization structures here to track the state of this page.
+	
+	mu sync.Mutex //mutex that protects bookkeeping operations
+	pageID common.PageID
+	valid bool // empty frame = false
+	pinCount int // number of callers using 
+	dirty bool // modified since read from disk
 }
 
 // Detect system endianness -- compiler should statically replace this with a constant

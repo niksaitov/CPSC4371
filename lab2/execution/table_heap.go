@@ -2,6 +2,9 @@ package execution
 
 import (
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"mit.edu/dsg/godb/catalog"
 	"mit.edu/dsg/godb/common"
@@ -18,11 +21,53 @@ type TableHeap struct {
 	bufferPool  *storage.BufferPool
 	logManager  storage.LogManager
 	lockManager *transaction.LockManager
+
+	// lastPage is the highest initialized heap page number, or -1 if the file is empty.
+	// It is only advanced (under growMu) after the new page has been initialized.
+	lastPage atomic.Int32
+	growMu   sync.Mutex
 }
 
 // NewTableHeap creates a TableHeap and performs a metadata scan to initialize stats.
 func NewTableHeap(table *catalog.Table, bufferPool *storage.BufferPool, logManager storage.LogManager, lockManager *transaction.LockManager) (*TableHeap, error) {
-	panic("unimplemented")
+
+	if table == nil ||
+		bufferPool == nil ||
+		logManager == nil ||
+		lockManager == nil {
+		return nil, errors.New(
+			"NewTableHeap: nil argument")
+	}
+
+	if len(table.Columns) == 0 {
+		return nil, errors.New(
+			"NewTableHeap: table contains no columns")
+	}
+
+	types := make([]common.Type, 0, len(table.Columns))
+	for _, col := range table.Columns {
+		types = append(types, col.Type)
+	}
+
+	th := &TableHeap{
+		oid:         table.Oid,
+		desc:        storage.NewRawTupleDesc(types),
+		bufferPool:  bufferPool,
+		logManager:  logManager,
+		lockManager: lockManager}
+
+	// Find the end of any existing data.
+	file, err := bufferPool.StorageManager().GetDBFile(table.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("NewTableHeap: cannot open file: %w", err)
+	}
+	numPages, err := file.NumPages()
+	if err != nil {
+		return nil, fmt.Errorf("NewTableHeap: cannot get page count: %w", err)
+	}
+	th.lastPage.Store(int32(numPages - 1))
+
+	return th, nil
 }
 
 // StorageSchema returns the physical byte-layout descriptor of the tuples in this table.
@@ -32,73 +77,305 @@ func (tableHeap *TableHeap) StorageSchema() *storage.RawTupleDesc {
 
 // InsertTuple inserts a tuple into the TableHeap. It should find a free space, allocating if needed, and return the found slot.
 func (tableHeap *TableHeap) InsertTuple(txn *transaction.TransactionContext, row storage.RawTuple) (common.RecordID, error) {
-	panic("unimplemented")
+
+	if len(row) != tableHeap.desc.BytesPerTuple() {
+		return common.RecordID{}, fmt.Errorf("InsertTuple: tuple is %d bytes, expected %d", len(row), tableHeap.desc.BytesPerTuple())
+	}
+
+	// Append-only; only the last page is ever a candidate.
+	for {
+		last := tableHeap.lastPage.Load()
+		if last >= 0 {
+			rid, ok, err := tableHeap.tryInsert(last, row)
+			if err != nil || ok {
+				return rid, err
+			}
+		}
+		if err := tableHeap.growHeap(last); err != nil {
+			return common.RecordID{}, err
+		}
+	}
 }
 
-var ErrTupleDeleted = errors.New("tuple has been deleted")
+// tryInsert attempts to place row in the given page. ok is false (with no error) if the page is full.
+func (tableHeap *TableHeap) tryInsert(pageNum int32, row storage.RawTuple) (rid common.RecordID, ok bool, err error) {
+
+	pid := common.PageID{Oid: tableHeap.oid, PageNum: pageNum}
+	frame, err := tableHeap.bufferPool.GetPage(pid)
+	if err != nil {
+		return rid, false, fmt.Errorf("InsertTuple: cannot get page %d: %w", pageNum, err)
+	}
+
+	frame.PageLatch.Lock()
+	hp := frame.AsHeapPage()
+	slot := hp.FindFreeSlot()
+	if slot == -1 {
+		frame.PageLatch.Unlock()
+		tableHeap.bufferPool.UnpinPage(frame, false)
+		return rid, false, nil
+	}
+
+	rid = common.RecordID{PageID: pid, Slot: int32(slot)}
+	copy(hp.AccessTuple(rid), row)
+	hp.MarkAllocated(rid, true)
+	frame.PageLatch.Unlock()
+	tableHeap.bufferPool.UnpinPage(frame, true)
+	return rid, true, nil
+}
+
+// growHeap appends and initializes one page, unless another thread already did so.
+func (tableHeap *TableHeap) growHeap(seen int32) error {
+	tableHeap.growMu.Lock()
+	defer tableHeap.growMu.Unlock()
+
+	if tableHeap.lastPage.Load() > seen {
+		return nil
+	}
+
+	file, err := tableHeap.bufferPool.StorageManager().GetDBFile(tableHeap.oid)
+	if err != nil {
+		return fmt.Errorf("InsertTuple: cannot open file: %w", err)
+	}
+	pageNum, err := file.AllocatePage(1)
+	if err != nil {
+		return fmt.Errorf("InsertTuple: cannot allocate page: %w", err)
+	}
+
+	frame, err := tableHeap.bufferPool.GetPage(common.PageID{Oid: tableHeap.oid, PageNum: int32(pageNum)})
+	if err != nil {
+		return fmt.Errorf("InsertTuple: cannot get new page: %w", err)
+	}
+	frame.PageLatch.Lock()
+	storage.InitializeHeapPage(tableHeap.desc, frame)
+	frame.PageLatch.Unlock()
+	tableHeap.bufferPool.UnpinPage(frame, true)
+
+	tableHeap.lastPage.Store(int32(pageNum))
+	return nil
+}
+
+var ErrTupleDeleted = errors.New("Tuple has been deleted")
+var ErrTupleNotFound = errors.New("Tuple was not found")
+
+// checkPage returns ErrTupleNotFound if pid cannot name an initialized page of this table.
+func (tableHeap *TableHeap) checkPage(pid common.PageID) error {
+	if pid.Oid != tableHeap.oid || pid.PageNum < 0 || pid.PageNum > tableHeap.lastPage.Load() {
+		return ErrTupleNotFound
+	}
+	return nil
+}
+
+// accessLive pins and latches rid's page (exclusively if write), and verifies rid names a live tuple:
+// ErrTupleNotFound if the slot is out of range or unallocated, ErrTupleDeleted if it is logically deleted.
+// On success the caller must call release(dirty), which unlatches and unpins the page, and may use hp until then.
+// On error nothing is held.
+func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (hp storage.HeapPage, release func(dirty bool), err error) {
+	if err = tableHeap.checkPage(rid.PageID); err != nil {
+		return hp, nil, err
+	}
+	frame, err := tableHeap.bufferPool.GetPage(rid.PageID)
+	if err != nil {
+		return hp, nil, err
+	}
+
+	release = func(dirty bool) {
+		if write {
+			frame.PageLatch.Unlock()
+		} else {
+			frame.PageLatch.RUnlock()
+		}
+		tableHeap.bufferPool.UnpinPage(frame, dirty)
+	}
+	if write {
+		frame.PageLatch.Lock()
+	} else {
+		frame.PageLatch.RLock()
+	}
+
+	hp = frame.AsHeapPage()
+	switch {
+	case rid.Slot < 0 || int(rid.Slot) >= hp.NumSlots() || !hp.IsAllocated(rid):
+		err = ErrTupleNotFound
+	case hp.IsDeleted(rid):
+		err = ErrTupleDeleted
+	}
+	if err != nil {
+		release(false)
+		return hp, nil, err
+	}
+	return hp, release, nil
+}
 
 // DeleteTuple marks a tuple as deleted in the TableHeap. If the tuple has been deleted, return ErrTupleDeleted
 func (tableHeap *TableHeap) DeleteTuple(txn *transaction.TransactionContext, rid common.RecordID) error {
-	panic("unimplemented")
+	hp, release, err := tableHeap.accessLive(rid, true)
+	if err != nil {
+		return err
+	}
+	hp.MarkDeleted(rid, true)
+	release(true)
+	return nil
 }
 
 // ReadTuple reads the physical bytes of a tuple into the provided buffer. If forUpdate is true, read should acquire
 // exclusive lock instead of shared. If the tuple has been deleted, return ErrTupleDeleted
 func (tableHeap *TableHeap) ReadTuple(txn *transaction.TransactionContext, rid common.RecordID, buffer []byte, forUpdate bool) error {
-	panic("unimplemented")
+	if len(buffer) < tableHeap.desc.BytesPerTuple() {
+		return fmt.Errorf("ReadTuple: buffer is %d bytes, need %d", len(buffer), tableHeap.desc.BytesPerTuple())
+	}
+	hp, release, err := tableHeap.accessLive(rid, false)
+	if err != nil {
+		return err
+	}
+	copy(buffer, hp.AccessTuple(rid))
+	release(false)
+	return nil
 }
 
 // UpdateTuple updates a tuple in-place with new binary data. If the tuple has been deleted, return ErrTupleDeleted.
 func (tableHeap *TableHeap) UpdateTuple(txn *transaction.TransactionContext, rid common.RecordID, updatedTuple storage.RawTuple) error {
-	panic("unimplemented")
+	if len(updatedTuple) != tableHeap.desc.BytesPerTuple() {
+		return fmt.Errorf("UpdateTuple: tuple is %d bytes, expected %d", len(updatedTuple), tableHeap.desc.BytesPerTuple())
+	}
+	hp, release, err := tableHeap.accessLive(rid, true)
+	if err != nil {
+		return err
+	}
+	copy(hp.AccessTuple(rid), updatedTuple)
+	release(true)
+	return nil
 }
 
 // VacuumPage attempts to clean up deleted slots on a specific page.
 // If slots are deleted AND no transaction holds a lock on them, they are marked as free.
 // This is used to reclaim space in the background.
 func (tableHeap *TableHeap) VacuumPage(pageID common.PageID) error {
-	panic("unimplemented")
+	if err := tableHeap.checkPage(pageID); err != nil {
+		return fmt.Errorf("VacuumPage: page %v: %w", pageID, err)
+	}
+	frame, err := tableHeap.bufferPool.GetPage(pageID)
+	if err != nil {
+		return fmt.Errorf("VacuumPage: cannot get page %v: %w", pageID, err)
+	}
+
+	frame.PageLatch.Lock()
+	hp := frame.AsHeapPage()
+	freed := false
+	for slot := 0; slot < hp.NumSlots(); slot++ {
+		rid := common.RecordID{PageID: pageID, Slot: int32(slot)}
+		if !(hp.IsAllocated(rid) && hp.IsDeleted(rid)) {
+			continue
+		}
+		hp.MarkAllocated(rid, false)
+		freed = true
+	}
+	frame.PageLatch.Unlock()
+	tableHeap.bufferPool.UnpinPage(frame, freed)
+	return nil
 }
 
 // Iterator creates a new TableHeapIterator to scan the table. It acquires the supplied lock on the table (S, X, or SIX),
 // and uses the supplied byte slice to fetch tuples in the returned iterator (for zero-allocation scanning).
 func (tableHeap *TableHeap) Iterator(txn *transaction.TransactionContext, mode transaction.DBLockMode, buffer []byte) (TableHeapIterator, error) {
-	panic("unimplemented")
+	return TableHeapIterator{
+		tableHeap: tableHeap,
+		buffer:    buffer,
+		rid: common.RecordID{
+			PageID: common.PageID{Oid: tableHeap.oid, PageNum: 0},
+			Slot:   -1,
+		},
+	}, nil
 }
 
 // TableHeapIterator iterates over all valid (allocated and non-deleted) tuples in the heap.
 type TableHeapIterator struct {
 	// Fill me in!
+	tableHeap   *TableHeap
+	currentPage *storage.PageFrame
+	rid         common.RecordID
+	buffer      []byte
+	err         error
 }
 
 // IsNil returns true if the TableHeapIterator is the default, uninitialized value
 func (it *TableHeapIterator) IsNil() bool {
-	panic("unimplemented")
+	return it.tableHeap == nil
 }
 
 // Next advances the iterator to the next valid tuple.
 // It manages page pins automatically (unpinning the old page when moving to a new one).
 func (it *TableHeapIterator) Next() bool {
-	panic("unimplemented")
+	if it.err != nil {
+		return false
+	}
+
+	for {
+
+		//fiorst pin a page
+		if it.currentPage == nil {
+
+			//if this case runs, it has scanned through all pages
+			if int64(it.rid.PageID.PageNum) > int64(it.tableHeap.lastPage.Load()) {
+				return false // past last page
+			}
+
+			page, err := it.tableHeap.bufferPool.GetPage(it.rid.PageID)
+			if err != nil {
+				it.err = err
+				return false
+			}
+
+			it.currentPage = page
+		}
+
+		// page latch and begin iterating
+		it.currentPage.PageLatch.RLock()
+		heapPage := it.currentPage.AsHeapPage()
+
+		for {
+			it.rid.Slot++
+
+			// if this case runs, the iterator ran past the end of the page
+			if int(it.rid.Slot) >= heapPage.NumSlots() {
+				it.currentPage.PageLatch.RUnlock()
+				it.tableHeap.bufferPool.UnpinPage(it.currentPage, false)
+				it.currentPage = nil
+				it.rid.PageID.PageNum++
+				it.rid.Slot = -1
+				break
+			}
+
+			//live tuple case
+			if heapPage.IsAllocated(it.rid) && !heapPage.IsDeleted(it.rid) {
+				copy(it.buffer, heapPage.AccessTuple(it.rid))
+				it.currentPage.PageLatch.RUnlock()
+				return true
+			}
+		}
+	}
 }
 
 // CurrentTuple returns the raw bytes of the tuple at the current cursor position.
 // The bytes are valid only until Next() is called again.
 func (it *TableHeapIterator) CurrentTuple() storage.RawTuple {
-	panic("unimplemented")
+	return it.buffer
 }
 
 // CurrentRID returns the RecordID of the current tuple.
 func (it *TableHeapIterator) CurrentRID() common.RecordID {
-	panic("unimplemented")
+	return it.rid
 }
 
 // CurrentRID returns the first error encountered during iteration, if any.
 func (it *TableHeapIterator) Error() error {
-	panic("unimplemented")
+	return it.err
 }
 
 // Close releases any resources associated with the TableHeapIterator
 func (it *TableHeapIterator) Close() error {
-	panic("unimplemented")
+	if it.currentPage != nil {
+		it.tableHeap.bufferPool.UnpinPage(it.currentPage, false)
+		it.currentPage = nil
+	}
+	return nil
 }

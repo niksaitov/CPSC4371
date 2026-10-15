@@ -4,6 +4,10 @@ import (
 	"unsafe"
 
 	"mit.edu/dsg/godb/common"
+
+	"math"
+
+	"math/bits"
 )
 
 // Bitmap provides a convenient interface for manipulating bits in a byte slice.
@@ -41,12 +45,28 @@ func AsBitmap(data []byte, numBits int) Bitmap {
 // SetBit sets the bit at index i to the given value.
 // Returns the previous value of the bit.
 func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
-	panic("unimplemented")
+	// 64 bits per word
+	var wordIdx int = i / 64
+	var wordOffset int = i % 64
+	var bitmask uint64 = 0b1 << uint64(wordOffset)
+
+	originalValue = (b.words[wordIdx] & bitmask) != 0
+
+	if on {
+		b.words[wordIdx] |= bitmask
+	} else {
+		b.words[wordIdx] &^= bitmask
+	}
+
+	return
 }
 
 // LoadBit returns the value of the bit at index i.
 func (b *Bitmap) LoadBit(i int) bool {
-	panic("unimplemented")
+	var wordIdx int = i / 64
+	var wordOffset int = i % 64
+	var bitmask uint64 = 0b1 << uint64(wordOffset)
+	return (b.words[wordIdx] & bitmask) != 0
 }
 
 // FindFirstZero searches for the first bit set to 0 (false) in the bitmap.
@@ -56,5 +76,55 @@ func (b *Bitmap) LoadBit(i int) bool {
 //
 // Returns the index of the first zero bit found, or -1 if the bitmap is entirely full.
 func (b *Bitmap) FindFirstZero(startHint int) int {
-	panic("unimplemented")
+
+	// Ensure caller provides adequate start hint.
+	common.Assert(startHint >= 0 && startHint < b.numBits, "Start hint must be in [0, numBits)")
+
+	idx := b.scanBits(startHint, b.numBits)
+	if idx < 0 {
+		idx = b.scanBits(0, startHint)
+	}
+	return idx
+}
+
+// Helper function for FindFirstZero.
+// Scans bits [lo hi), returns the index of the first 0.
+// Uses single cycle compiler intrinsics.
+// If no 0's found, returns -1.
+func (b *Bitmap) scanBits(lo int, hi int) int {
+
+	if lo >= hi {
+		return -1
+	}
+
+	var loIdx int = lo / 64
+	var loOff int = lo % 64
+	// Same as ceil(float(hi) / float(64)).
+	var hiIdx int = (hi + 63) / 64
+
+	// Mask first word.
+	// Instead of looking for 0s, look for first 1 in the inverted word.
+	invWord := ^b.words[loIdx] & (math.MaxUint64 << loOff)
+	if invWord != 0 {
+		idx := loIdx*64 + bits.TrailingZeros64(invWord)
+		if idx < hi {
+			return idx
+		}
+		// idx of first candidate >= hi.
+		return -1
+	}
+
+	for wordIdx, word := range b.words[loIdx+1 : hiIdx] {
+		invWord := ^word
+		if invWord == 0 {
+			continue
+		}
+
+		idx := (loIdx+1+wordIdx)*64 + bits.TrailingZeros64(invWord)
+		if idx < hi {
+			return idx
+		}
+	}
+
+	return -1
 }
