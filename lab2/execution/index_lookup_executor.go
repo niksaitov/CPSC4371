@@ -21,6 +21,7 @@ type IndexLookupExecutor struct {
 	buf  []byte
 	cur  storage.Tuple
 	err  error
+	open bool // Init called and Close not yet called
 }
 
 func NewIndexLookupExecutor(plan *planner.IndexLookupNode, index indexing.Index, tableHeap *TableHeap) *IndexLookupExecutor {
@@ -41,6 +42,7 @@ func (e *IndexLookupExecutor) Init(ctx *ExecutorContext) error {
 	e.ctx = ctx
 	e.err = nil
 	e.pos = 0
+	e.open = true
 
 	// Reuse the rid buffer across Init calls.
 	e.rids, e.err = e.idx.ScanKey(e.plan.EqualityKey, e.rids[:0], ctx.txn)
@@ -48,6 +50,7 @@ func (e *IndexLookupExecutor) Init(ctx *ExecutorContext) error {
 }
 
 func (e *IndexLookupExecutor) Next() bool {
+	common.Assert(e.open, "IndexLookup: Next called before Init or after Close")
 	if e.err != nil || e.pos >= len(e.rids) {
 		return false
 	}
@@ -63,10 +66,13 @@ func (e *IndexLookupExecutor) Next() bool {
 }
 
 func (e *IndexLookupExecutor) Current() storage.Tuple {
+	common.Assert(e.open, "IndexLookup: Current called before Init or after Close")
 	return e.cur
 }
 
 func (e *IndexLookupExecutor) Close() error {
+	common.Assert(e.open, "IndexLookup: Close called before Init or twice")
+	e.open = false
 	// No iterator to release; drop the fetched rids.
 	e.rids = e.rids[:0]
 	e.pos = 0

@@ -19,7 +19,7 @@ type InsertExecutor struct {
 	th      *TableHeap
 	indexes []indexing.Index
 	ctx     *ExecutorContext
-	inited  bool // Child has been initialized and not yet closed.
+	open    bool // Init called and Close not yet called.
 	err     error
 	buf     []byte   // Serialized row, reused for every insert.
 	keyBufs [][]byte // One key buffer per index, reused for every insert.
@@ -51,13 +51,13 @@ func (e *InsertExecutor) Init(ctx *ExecutorContext) error {
 	e.ctx = ctx
 	e.err = nil
 	e.done = false
+	e.open = true // set before child.Init so a failed Init can still be closed
 
 	// The child's own Init handles re-runs, so no need to close it first.
 	if err := e.child.Init(ctx); err != nil {
 		e.err = err
 		return err
 	}
-	e.inited = true
 	return nil
 }
 
@@ -65,8 +65,8 @@ func (e *InsertExecutor) Init(ctx *ExecutorContext) error {
 // then emits a single tuple holding the number of inserted rows. 
 // On error it records the error and stops; undoing partial work is left to the txn layer.
 func (e *InsertExecutor) Next() bool {
-	// Child not initialized or already closed.
-	if e.err != nil || e.done || !e.inited {
+	common.Assert(e.open, "Insert: Next called before Init or after Close")
+	if e.err != nil || e.done {
 		return false
 	}
 	e.done = true
@@ -105,15 +105,14 @@ func (e *InsertExecutor) Next() bool {
 }
 
 func (e *InsertExecutor) Current() storage.Tuple {
+	common.Assert(e.open, "Insert: Current called before Init or after Close")
 	return e.cur
 }
 
 func (e *InsertExecutor) Close() error {
-	if !e.inited {
-		return nil
-	}
+	common.Assert(e.open, "Insert: Close called before Init or twice")
+	e.open = false
 	err := e.child.Close()
-	e.inited = false
 	if err != nil && e.err == nil {
 		e.err = err
 	}

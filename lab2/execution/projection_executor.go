@@ -14,6 +14,7 @@ type ProjectionExecutor struct {
 	child Executor
 	vals []common.Value
 	cur storage.Tuple
+	open bool // Init called and Close not yet called
 }
 
 // NewProjectionExecutor creates a new ProjectionExecutor.
@@ -31,10 +32,12 @@ func (e *ProjectionExecutor) PlanNode() planner.PlanNode {
 }
 
 func (e *ProjectionExecutor) Init(ctx *ExecutorContext) error {
+	e.open = true
 	return e.child.Init(ctx)
 }
 
 func (e *ProjectionExecutor) Next() bool {
+	common.Assert(e.open, "Projection: Next called before Init or after Close")
 	if !e.child.Next() {
 		return false
 	}
@@ -49,6 +52,7 @@ func (e *ProjectionExecutor) Next() bool {
 }
 
 func (e *ProjectionExecutor) Current() storage.Tuple {
+	common.Assert(e.open, "Projection: Current called before Init or after Close")
 	return e.cur
 }
 
@@ -57,5 +61,7 @@ func (e *ProjectionExecutor) Error() error {
 }
 
 func (e *ProjectionExecutor) Close() error {
+	common.Assert(e.open, "Projection: Close called before Init or twice")
+	e.open = false
 	return e.child.Close()
 }

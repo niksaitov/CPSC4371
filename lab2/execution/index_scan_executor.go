@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/indexing"
 	"mit.edu/dsg/godb/planner"
 	"mit.edu/dsg/godb/storage"
@@ -19,6 +20,7 @@ type IndexScanExecutor struct {
 	buf  []byte
 	cur	 storage.Tuple
 	err  error
+	open bool // Init called and Close not yet called
 }
 
 func NewIndexScanExecutor(plan *planner.IndexScanNode, index indexing.Index, tableHeap *TableHeap) *IndexScanExecutor {
@@ -38,6 +40,7 @@ func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
 
 	e.ctx = ctx
 	e.err = nil
+	e.open = true
 
 	if e.iter != nil {
 		err := e.iter.Close()
@@ -58,8 +61,8 @@ func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
 }
 
 func (e *IndexScanExecutor) Next() bool {
-	// No live iterator: Init not called, failed, or already closed.
-	if e.err != nil || e.iter == nil {
+	common.Assert(e.open, "IndexScan: Next called before Init or after Close")
+	if e.err != nil {
 		return false
 	}
 	if !e.iter.Next() {
@@ -77,11 +80,14 @@ func (e *IndexScanExecutor) Next() bool {
 }
 
 func (e *IndexScanExecutor) Current() storage.Tuple {
+	common.Assert(e.open, "IndexScan: Current called before Init or after Close")
 	return e.cur
 }
 
 func (e *IndexScanExecutor) Close() error {
-	if e.iter == nil {
+	common.Assert(e.open, "IndexScan: Close called before Init or twice")
+	e.open = false
+	if e.iter == nil { // Init failed before an iterator was opened
 		return nil
 	}
 	err := e.iter.Close()
