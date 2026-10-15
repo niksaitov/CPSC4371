@@ -21,8 +21,9 @@ type BufferPool struct {
 	frames    []PageFrame
 	pageTable *xsync.MapOf[common.PageID, int]
 
-	usageCount     []atomic.Uint32
-	evictCheck	   atomic.Uint64
+	usageCount     []atomic.Uint64
+	epoch          atomic.Uint64
+	evictCheck     atomic.Uint64
 	storageManager DBFileManager
 }
 
@@ -41,9 +42,15 @@ func (bp *BufferPool) tryPinCached(pageID common.PageID) *PageFrame {
 		return nil
 	}
 	frame.pinCount++
-	
-	if bp.usageCount[index].Load() < maxUsage {
-		bp.usageCount[index].Add(1)
+
+	// Bumped under frame.mu, which is also held when the eviction sweep decides on a victim.
+	epoch := bp.epoch.Load()
+	hotness := uint64(0)
+	if cur := bp.usageCount[index].Load(); cur > epoch {
+		hotness = cur - epoch
+	}
+	if hotness < maxUsage {
+		bp.usageCount[index].Store(epoch + hotness + 1)
 	}
 
 	frame.mu.Unlock()
@@ -59,7 +66,7 @@ func NewBufferPool(numPages int, storageManager DBFileManager, logManager LogMan
 		frames:    make([]PageFrame, numPages),
 		pageTable: xsync.NewMapOf[common.PageID, int](),
 
-		usageCount:     make([]atomic.Uint32, numPages),
+		usageCount:     make([]atomic.Uint64, numPages),
 		storageManager: storageManager,
 	}
 }
@@ -70,21 +77,30 @@ func (bp *BufferPool) StorageManager() DBFileManager {
 }
 
 func (bp *BufferPool) findEviction() int {
+	n := len(bp.frames)
 	for {
-		index := int(bp.evictCheck.Add(1) % uint64(len(bp.frames)))
-		oldCount := bp.usageCount[index].Load()
-		if oldCount > 0 {
-			bp.usageCount[index].CompareAndSwap(oldCount, oldCount-1)
-		} else if oldCount == 0 {
-			if bp.frames[index].mu.TryLock() {
-				if bp.frames[index].pinCount <= 0 {
-					return index
-				} else {
-					bp.frames[index].mu.Unlock()
-				}
+		epoch := bp.epoch.Load()
+		start := int(bp.evictCheck.Load() % uint64(n))
+		for k := 0; k < n; k++ {
+			index := start + k
+			if index >= n {
+				index -= n
 			}
+			if bp.usageCount[index].Load() > epoch {
+				continue
+			}
+			frame := &bp.frames[index]
+			if !frame.mu.TryLock() {
+				continue
+			}
+			if frame.pinCount <= 0 && bp.usageCount[index].Load() <= epoch {
+				bp.evictCheck.Store(uint64(index + 1))
+				return index
+			}
+			frame.mu.Unlock()
 		}
-	}	
+		bp.epoch.CompareAndSwap(epoch, epoch+1)
+	}
 }
 
 // GetPage retrieves a page from the buffer pool, ensuring it is pinned (i.e. prevented from eviction until
@@ -105,15 +121,15 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 
 		// claim page
 		_, loaded := bp.pageTable.LoadOrStore(pageID, evictIndex)
-		
+
 		if loaded {
 			bp.frames[evictIndex].mu.Unlock()
 			continue
-		} 
-		
+		}
+
 		frame := &bp.frames[evictIndex]
 		oldID := frame.pageID
-		
+
 		// evict old page
 		if frame.valid {
 			if frame.dirty {
@@ -150,7 +166,7 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 			frame.mu.Unlock()
 			return nil, err
 		}
-		
+
 		frame.PageLatch.Lock()
 		err = file.ReadPage(int(pageID.PageNum), frame.Bytes[:])
 		frame.PageLatch.Unlock()
@@ -219,7 +235,7 @@ func (bp *BufferPool) FlushAllPages() error {
 			frame.mu.Unlock()
 			return err
 		}
-		
+
 		frame.PageLatch.RUnlock()
 		frame.mu.Unlock()
 	}
