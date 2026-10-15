@@ -7,33 +7,44 @@ import (
 
 // LimitExecutor limits the number of tuples returned by the child executor.
 type LimitExecutor struct {
-	// Fill me in!
+	plan    *planner.LimitNode
+	child   Executor
+	emitted int
 }
 
 func NewLimitExecutor(plan *planner.LimitNode, child Executor) *LimitExecutor {
-	panic("unimplemented")
+	return &LimitExecutor{
+		plan:  plan,
+		child: child,
+	}
 }
 
 func (e *LimitExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	return e.plan
 }
 
 func (e *LimitExecutor) Init(ctx *ExecutorContext) error {
-	panic("unimplemented")
+	e.emitted = 0
+	return e.child.Init(ctx)
 }
 
 func (e *LimitExecutor) Next() bool {
-	panic("unimplemented")
+	// check the limit first so we never pull a tuple we would discard
+	if e.emitted >= e.plan.Limit || !e.child.Next() {
+		return false
+	}
+	e.emitted++
+	return true
 }
 
 func (e *LimitExecutor) Current() storage.Tuple {
-	panic("unimplemented")
+	return e.child.Current()
 }
 
 func (e *LimitExecutor) Error() error {
-	panic("unimplemented")
+	return e.child.Error()
 }
 
 func (e *LimitExecutor) Close() error {
-	panic("unimplemented")
+	return e.child.Close()
 }
