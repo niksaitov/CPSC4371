@@ -13,6 +13,7 @@ type SeqScanExecutor struct {
 	plan *planner.SeqScanNode
 	buf  []byte
 	cur  storage.Tuple
+	err  error
 }
 
 // NewSeqScanExecutor creates a new SeqScanExecutor.
@@ -31,13 +32,20 @@ func (e *SeqScanExecutor) PlanNode() planner.PlanNode {
 
 func (e *SeqScanExecutor) Init(context *ExecutorContext) error {
 
+	e.err = nil
+
 	if !e.iter.IsNil() {
-		e.iter.Close()
+		err := e.iter.Close()
 		e.iter = TableHeapIterator{}
+		if err != nil {
+			e.err = err
+			return err
+		}
 	}
 
 	iter, err := e.th.Iterator(context.txn, e.plan.Mode, e.buf)
 	if err != nil {
+		e.err = err
 		return err
 	}
 	e.iter = iter
@@ -45,8 +53,12 @@ func (e *SeqScanExecutor) Init(context *ExecutorContext) error {
 }
 
 func (e *SeqScanExecutor) Next() bool {
-	ok := e.iter.Next()
-	if !ok {
+	// No live iterator: Init not called, failed, or already closed.
+	if e.err != nil || e.iter.IsNil() {
+		return false
+	}
+	if !e.iter.Next() {
+		e.err = e.iter.Error() // nil at normal end of scan
 		return false
 	}
 
@@ -64,11 +76,17 @@ func (e *SeqScanExecutor) Current() storage.Tuple {
 }
 
 func (e *SeqScanExecutor) Error() error {
-	return e.iter.Error()
+	return e.err
 }
 
 func (e *SeqScanExecutor) Close() error {
+	if e.iter.IsNil() {
+		return nil
+	}
 	err := e.iter.Close()
 	e.iter = TableHeapIterator{}
+	if err != nil && e.err == nil {
+		e.err = err
+	}
 	return err
 }
