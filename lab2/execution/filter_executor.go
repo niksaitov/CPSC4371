@@ -8,34 +8,47 @@ import (
 // FilterExecutor filters tuples from its child executor based on a predicate.
 type FilterExecutor struct {
 	// Fill me in!
+	plan *planner.FilterNode
+	child Executor
 }
 
 // NewFilter creates a new FilterExecutor executor.
 func NewFilter(plan *planner.FilterNode, child Executor) *FilterExecutor {
-	panic("unimplemented")
+	return &FilterExecutor{
+		plan: plan,
+		child: child,
+	}
 }
 
 func (e *FilterExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	// FilterNode implements PlanNode, safe
+	return e.plan
 }
 
 // Init initializes the child.
 func (e *FilterExecutor) Init(context *ExecutorContext) error {
-	panic("unimplemented")
+	return e.child.Init(context)
 }
 
 func (e *FilterExecutor) Next() bool {
-	panic("unimplemented")
+	for e.child.Next() {
+		if planner.ExprIsTrue(e.plan.Predicate.Eval(e.child.Current())){
+			return true
+		}
+	}
+	
+	return false
 }
 
 func (e *FilterExecutor) Current() storage.Tuple {
-	panic("unimplemented")
+	return e.child.Current()
 }
 
 func (e *FilterExecutor) Error() error {
-	panic("unimplemented")
+	return e.child.Error()
 }
 
 func (e *FilterExecutor) Close() error {
-	panic("unimplemented")
+	err := e.child.Close()
+	return err
 }
