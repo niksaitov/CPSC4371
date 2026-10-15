@@ -49,6 +49,5 @@ func (e *FilterExecutor) Error() error {
 }
 
 func (e *FilterExecutor) Close() error {
-	err := e.child.Close()
-	return err
+	return e.child.Close()
 }

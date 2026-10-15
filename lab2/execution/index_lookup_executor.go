@@ -42,7 +42,7 @@ func (e *IndexLookupExecutor) Init(ctx *ExecutorContext) error {
 	e.err = nil
 	e.pos = 0
 
-	// reuse the rid buffer across Init calls
+	// Reuse the rid buffer across Init calls.
 	e.rids, e.err = e.idx.ScanKey(e.plan.EqualityKey, e.rids[:0], ctx.txn)
 	return e.err
 }
@@ -67,7 +67,7 @@ func (e *IndexLookupExecutor) Current() storage.Tuple {
 }
 
 func (e *IndexLookupExecutor) Close() error {
-	// no iterator to release; just drop the fetched rids
+	// No iterator to release; drop the fetched rids.
 	e.rids = e.rids[:0]
 	e.pos = 0
 	return nil
