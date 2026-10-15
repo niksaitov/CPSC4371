@@ -11,32 +11,78 @@ import (
 // and traversing in a specific direction (Forward or Backward).
 type IndexScanExecutor struct {
 	// Fill me in!
+	plan *planner.IndexScanNode
+	idx  indexing.Index
+	th   *TableHeap
+	iter indexing.ScanIterator
+	ctx  *ExecutorContext
+	buf  []byte
+	cur	 storage.Tuple
+	err  error
 }
 
 func NewIndexScanExecutor(plan *planner.IndexScanNode, index indexing.Index, tableHeap *TableHeap) *IndexScanExecutor {
-	panic("unimplemented")
+	return &IndexScanExecutor{
+		plan: plan,
+		idx:  index,
+		th:   tableHeap,
+		buf:  make([]byte, tableHeap.desc.BytesPerTuple()),
+	}
 }
 
 func (e *IndexScanExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	return e.plan
 }
 
 func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
-	panic("unimplemented")
+
+	e.ctx = ctx
+	e.err = nil
+
+	if e.iter != nil {
+		e.iter.Close()
+		e.iter = nil
+	}
+
+	iter, err := e.idx.Scan(e.plan.StartKey, e.plan.Direction, ctx.txn)
+	if err != nil {
+		return err
+	}
+	e.iter = iter
+	return nil
 }
 
 func (e *IndexScanExecutor) Next() bool {
-	panic("unimplemented")
+	if e.err != nil {
+		return false
+	}
+	if !e.iter.Next() {
+		e.err = e.iter.Error() // nil at normal end of scan
+		return false
+	}
+
+	rid := e.iter.Value()
+	if err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate); err != nil {
+		e.err = err
+		return false
+	}
+	e.cur = storage.FromRawTuple(e.buf, e.th.desc, rid)
+	return true
 }
 
 func (e *IndexScanExecutor) Current() storage.Tuple {
-	panic("unimplemented")
+	return e.cur
 }
 
 func (e *IndexScanExecutor) Close() error {
-	panic("unimplemented")
+	if e.iter == nil {
+		return nil
+	}
+	err := e.iter.Close()
+	e.iter = nil
+	return err
 }
 
 func (e *IndexScanExecutor) Error() error {
-	panic("unimplemented")
+	return e.err
 }
