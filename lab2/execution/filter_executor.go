@@ -8,14 +8,14 @@ import (
 // FilterExecutor filters tuples from its child executor based on a predicate.
 type FilterExecutor struct {
 	// Fill me in!
-	plan *planner.FilterNode
+	plan  *planner.FilterNode
 	child Executor
 }
 
 // NewFilter creates a new FilterExecutor executor.
 func NewFilter(plan *planner.FilterNode, child Executor) *FilterExecutor {
 	return &FilterExecutor{
-		plan: plan,
+		plan:  plan,
 		child: child,
 	}
 }
@@ -32,11 +32,11 @@ func (e *FilterExecutor) Init(context *ExecutorContext) error {
 
 func (e *FilterExecutor) Next() bool {
 	for e.child.Next() {
-		if planner.ExprIsTrue(e.plan.Predicate.Eval(e.child.Current())){
+		if planner.ExprIsTrue(e.plan.Predicate.Eval(e.child.Current())) {
 			return true
 		}
 	}
-	
+
 	return false
 }
 

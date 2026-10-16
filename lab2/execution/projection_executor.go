@@ -10,19 +10,19 @@ import (
 // and produces a new tuple containing the results of those expressions.
 type ProjectionExecutor struct {
 	// Fill me in!
-	plan *planner.ProjectionNode
+	plan  *planner.ProjectionNode
 	child Executor
-	vals []common.Value
-	cur storage.Tuple
-	open bool // Init called and Close not yet called
+	vals  []common.Value
+	cur   storage.Tuple
+	open  bool // Init called and Close not yet called
 }
 
 // NewProjectionExecutor creates a new ProjectionExecutor.
 func NewProjectionExecutor(plan *planner.ProjectionNode, child Executor) *ProjectionExecutor {
 	return &ProjectionExecutor{
-		plan: plan,
+		plan:  plan,
 		child: child,
-		vals: make([]common.Value, len(plan.Expressions)),
+		vals:  make([]common.Value, len(plan.Expressions)),
 	}
 }
 

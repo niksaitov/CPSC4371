@@ -18,7 +18,7 @@ type IndexScanExecutor struct {
 	iter indexing.ScanIterator
 	ctx  *ExecutorContext
 	buf  []byte
-	cur	 storage.Tuple
+	cur  storage.Tuple
 	err  error
 	open bool // Init called and Close not yet called
 }
