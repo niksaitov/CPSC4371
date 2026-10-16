@@ -1,13 +1,11 @@
 package storage
 
 import (
+	"math"
+	"math/bits"
 	"unsafe"
 
 	"mit.edu/dsg/godb/common"
-
-	"math"
-
-	"math/bits"
 )
 
 // Bitmap provides a convenient interface for manipulating bits in a byte slice.
@@ -45,10 +43,10 @@ func AsBitmap(data []byte, numBits int) Bitmap {
 // SetBit sets the bit at index i to the given value.
 // Returns the previous value of the bit.
 func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
-	// 64 bits per word
-	var wordIdx int = i / 64
-	var wordOffset int = i % 64
-	var bitmask uint64 = 0b1 << uint64(wordOffset)
+	// 64 bits per word.
+	wordIdx := i / 64
+	wordOffset := i % 64
+	bitmask := uint64(1) << wordOffset
 
 	originalValue = (b.words[wordIdx] & bitmask) != 0
 
@@ -63,9 +61,9 @@ func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
 
 // LoadBit returns the value of the bit at index i.
 func (b *Bitmap) LoadBit(i int) bool {
-	var wordIdx int = i / 64
-	var wordOffset int = i % 64
-	var bitmask uint64 = 0b1 << uint64(wordOffset)
+	wordIdx := i / 64
+	wordOffset := i % 64
+	bitmask := uint64(1) << wordOffset
 	return (b.words[wordIdx] & bitmask) != 0
 }
 
@@ -76,7 +74,6 @@ func (b *Bitmap) LoadBit(i int) bool {
 //
 // Returns the index of the first zero bit found, or -1 if the bitmap is entirely full.
 func (b *Bitmap) FindFirstZero(startHint int) int {
-
 	// Ensure caller provides adequate start hint.
 	common.Assert(startHint >= 0 && startHint < b.numBits, "Start hint must be in [0, numBits)")
 
@@ -87,20 +84,17 @@ func (b *Bitmap) FindFirstZero(startHint int) int {
 	return idx
 }
 
-// Helper function for FindFirstZero.
-// Scans bits [lo hi), returns the index of the first 0.
-// Uses single cycle compiler intrinsics.
-// If no 0's found, returns -1.
+// scanBits returns the index of the first 0 bit in [lo, hi), or -1 if there is none.
+// It is a helper for FindFirstZero and scans a word at a time using single-cycle compiler intrinsics.
 func (b *Bitmap) scanBits(lo int, hi int) int {
-
 	if lo >= hi {
 		return -1
 	}
 
-	var loIdx int = lo / 64
-	var loOff int = lo % 64
+	loIdx := lo / 64
+	loOff := lo % 64
 	// Same as ceil(float(hi) / float(64)).
-	var hiIdx int = (hi + 63) / 64
+	hiIdx := (hi + 63) / 64
 
 	// Mask first word.
 	// Instead of looking for 0s, look for first 1 in the inverted word.
@@ -110,7 +104,7 @@ func (b *Bitmap) scanBits(lo int, hi int) int {
 		if idx < hi {
 			return idx
 		}
-		// idx of first candidate >= hi.
+		// The first candidate is past hi.
 		return -1
 	}
 

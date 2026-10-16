@@ -7,6 +7,7 @@ import (
 	"mit.edu/dsg/godb/common"
 )
 
+// maxUsage caps a frame's usage count, i.e. how many sweeps it survives without being used.
 const maxUsage = 3
 
 // BufferPool manages the reading and writing of database pages between the DiskFileManager and memory.
@@ -17,7 +18,6 @@ const maxUsage = 3
 // To get full credit, you likely need to do better than coarse-grained latching (i.e., a global latch for the entire
 // BufferPool instance).
 type BufferPool struct {
-	// add more fields here...
 	frames    []PageFrame
 	pageTable *xsync.MapOf[common.PageID, int]
 
@@ -25,36 +25,6 @@ type BufferPool struct {
 	epoch          atomic.Uint64
 	evictCheck     atomic.Uint64
 	storageManager DBFileManager
-}
-
-func (bp *BufferPool) tryPinCached(pageID common.PageID) *PageFrame {
-	index, hit := bp.pageTable.Load(pageID)
-
-	if hit == false {
-		return nil
-	}
-
-	frame := &bp.frames[index]
-	frame.mu.Lock()
-
-	if frame.valid != true || frame.pageID != pageID {
-		frame.mu.Unlock()
-		return nil
-	}
-	frame.pinCount++
-
-	// Bumped under frame.mu, which is also held when the eviction sweep decides on a victim.
-	epoch := bp.epoch.Load()
-	hotness := uint64(0)
-	if cur := bp.usageCount[index].Load(); cur > epoch {
-		hotness = cur - epoch
-	}
-	if hotness < maxUsage {
-		bp.usageCount[index].Store(epoch + hotness + 1)
-	}
-
-	frame.mu.Unlock()
-	return frame
 }
 
 // NewBufferPool creates a new BufferPool with a fixed capacity defined by numPages. It requires a
@@ -76,6 +46,39 @@ func (bp *BufferPool) StorageManager() DBFileManager {
 	return bp.storageManager
 }
 
+// tryPinCached pins and returns pageID's frame if the page is already cached, or returns nil.
+// A hit also bumps the frame's usage count (capped at maxUsage) for the eviction policy.
+func (bp *BufferPool) tryPinCached(pageID common.PageID) *PageFrame {
+	index, hit := bp.pageTable.Load(pageID)
+	if !hit {
+		return nil
+	}
+
+	frame := &bp.frames[index]
+	frame.mu.Lock()
+
+	if !frame.valid || frame.pageID != pageID {
+		frame.mu.Unlock()
+		return nil
+	}
+	frame.pinCount++
+
+	// Bumped under frame.mu, which is also held when the eviction sweep decides on a victim.
+	epoch := bp.epoch.Load()
+	hotness := uint64(0)
+	if cur := bp.usageCount[index].Load(); cur > epoch {
+		hotness = cur - epoch
+	}
+	if hotness < maxUsage {
+		bp.usageCount[index].Store(epoch + hotness + 1)
+	}
+
+	frame.mu.Unlock()
+	return frame
+}
+
+// findEviction sweeps the frames clock-style for an unpinned frame whose usage count has expired,
+// advancing the epoch after every full sweep. It returns the frame's index with frame.mu held.
 func (bp *BufferPool) findEviction() int {
 	n := len(bp.frames)
 	for {
@@ -109,19 +112,17 @@ func (bp *BufferPool) findEviction() int {
 // (potentially writing it to disk if dirty), and then read the requested page from disk into that frame.
 func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 	for {
-		// try to pin page
+		// Try to pin the page if it is cached.
 		page := bp.tryPinCached(pageID)
-
 		if page != nil {
 			return page, nil
 		}
 
-		// find a page to evict, comes back locked
+		// Find a frame to evict; it comes back locked.
 		evictIndex := bp.findEviction()
 
-		// claim page
+		// Claim the page.
 		_, loaded := bp.pageTable.LoadOrStore(pageID, evictIndex)
-
 		if loaded {
 			bp.frames[evictIndex].mu.Unlock()
 			continue
@@ -130,11 +131,10 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 		frame := &bp.frames[evictIndex]
 		oldID := frame.pageID
 
-		// evict old page
+		// Evict the old page.
 		if frame.valid {
 			if frame.dirty {
-
-				//if frame is marked valid and dirty, need to write page to disk
+				// A valid, dirty frame must be written to disk first.
 				file, err := bp.storageManager.GetDBFile(oldID.Oid)
 				if err != nil {
 					bp.pageTable.Delete(pageID)
@@ -149,18 +149,17 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 					return nil, err
 				}
 			}
-			// if page is not dirty, just delete ID
+			// Drop the old page from the page table.
 			bp.pageTable.Delete(oldID)
 		}
 
-		// initialize page
+		// Initialize the frame for the new page.
 		frame.pageID = pageID
 		frame.valid = false
 		frame.dirty = false
 
-		// get file and read in new page
+		// Get the file and read in the new page.
 		file, err := bp.storageManager.GetDBFile(pageID.Oid)
-
 		if err != nil {
 			bp.pageTable.Delete(pageID)
 			frame.mu.Unlock()
@@ -170,7 +169,6 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 		frame.PageLatch.Lock()
 		err = file.ReadPage(int(pageID.PageNum), frame.Bytes[:])
 		frame.PageLatch.Unlock()
-
 		if err != nil {
 			bp.pageTable.Delete(pageID)
 			frame.mu.Unlock()
@@ -219,7 +217,6 @@ func (bp *BufferPool) FlushAllPages() error {
 		frame.dirty = false
 
 		file, err := bp.storageManager.GetDBFile(pageID.Oid)
-
 		if err != nil {
 			frame.dirty = true
 			frame.mu.Unlock()
@@ -228,7 +225,6 @@ func (bp *BufferPool) FlushAllPages() error {
 
 		frame.PageLatch.RLock()
 		err = file.WritePage(int(pageID.PageNum), frame.Bytes[:])
-
 		if err != nil {
 			frame.dirty = true
 			frame.PageLatch.RUnlock()
