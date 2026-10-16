@@ -6,6 +6,10 @@ My partner and I split the lab between us. I implemented Parts 1 and 2 (the basi
 lookup executors, and the insert, delete and update executors), the block nested loop join from Part 3, and
 materialization from Part 4. My partner implemented the other two Part 3 operators and the other Part 4 operator.
 
+## Time spent
+
+It took us between 20 and 25 hr to complete this lab.
+
 ## Design Decisions
 
 ### Shared base for the modification executors
