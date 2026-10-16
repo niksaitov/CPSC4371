@@ -89,12 +89,9 @@ func (e *BlockNestedLoopJoinExecutor) blockTuple(i int) storage.Tuple {
 	return storage.FromRawTuple(e.buf[i*sz:(i+1)*sz], e.leftDesc, common.RecordID{})
 }
 
-// Next emits the next joined row whose predicate is true. 
-// Each right tuple is compared against the
-// whole block before the right child advances, 
-// so the right child is scanned once per block.
-// Next resumes where the previous call stopped,
-// tracked by leftIdx, haveRight and bufEntries.
+// Next emits the next joined row whose predicate is true. Each right tuple is compared against the
+// whole block before the right child advances, so the right child is scanned once per block.
+// Next resumes where the previous call stopped, tracked by leftIdx, haveRight and bufEntries.
 func (e *BlockNestedLoopJoinExecutor) Next() bool {
 	common.Assert(e.open, "BNLJ: Next called before Init or after Close")
 	for e.err == nil {
