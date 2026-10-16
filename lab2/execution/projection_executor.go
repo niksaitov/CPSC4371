@@ -9,12 +9,11 @@ import (
 // ProjectionExecutor evaluates a list of expressions on the input tuples
 // and produces a new tuple containing the results of those expressions.
 type ProjectionExecutor struct {
-	// Fill me in!
 	plan  *planner.ProjectionNode
 	child Executor
-	vals  []common.Value
+	vals  []common.Value // Projected values, reused for every tuple.
 	cur   storage.Tuple
-	open  bool // Init called and Close not yet called
+	open  bool // Init called and Close not yet called.
 }
 
 // NewProjectionExecutor creates a new ProjectionExecutor.
@@ -27,7 +26,6 @@ func NewProjectionExecutor(plan *planner.ProjectionNode, child Executor) *Projec
 }
 
 func (e *ProjectionExecutor) PlanNode() planner.PlanNode {
-	// ProjectionNode implements PlanNode, safe
 	return e.plan
 }
 
@@ -42,7 +40,7 @@ func (e *ProjectionExecutor) Next() bool {
 		return false
 	}
 
-	// evaluate once per tuple, reusing vals (only valid until the next Next call)
+	// Evaluate once per tuple, reusing vals (only valid until the next Next call).
 	tup := e.child.Current()
 	for i, expr := range e.plan.Expressions {
 		e.vals[i] = expr.Eval(tup)

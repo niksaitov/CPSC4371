@@ -10,10 +10,11 @@ import (
 type LimitExecutor struct {
 	plan    *planner.LimitNode
 	child   Executor
-	emitted int
-	open    bool // Init called and Close not yet called
+	emitted int  // Tuples returned so far in this run.
+	open    bool // Init called and Close not yet called.
 }
 
+// NewLimitExecutor creates a new LimitExecutor.
 func NewLimitExecutor(plan *planner.LimitNode, child Executor) *LimitExecutor {
 	return &LimitExecutor{
 		plan:  plan,
@@ -33,7 +34,7 @@ func (e *LimitExecutor) Init(ctx *ExecutorContext) error {
 
 func (e *LimitExecutor) Next() bool {
 	common.Assert(e.open, "Limit: Next called before Init or after Close")
-	// check the limit first so we never pull a tuple we would discard
+	// Check the limit first so we never pull a tuple we would discard.
 	if e.emitted >= e.plan.Limit || !e.child.Next() {
 		return false
 	}

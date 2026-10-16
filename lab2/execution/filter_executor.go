@@ -7,7 +7,6 @@ import (
 
 // FilterExecutor filters tuples from its child executor based on a predicate.
 type FilterExecutor struct {
-	// Fill me in!
 	plan  *planner.FilterNode
 	child Executor
 }
@@ -21,22 +20,21 @@ func NewFilter(plan *planner.FilterNode, child Executor) *FilterExecutor {
 }
 
 func (e *FilterExecutor) PlanNode() planner.PlanNode {
-	// FilterNode implements PlanNode, safe
 	return e.plan
 }
 
 // Init initializes the child.
-func (e *FilterExecutor) Init(context *ExecutorContext) error {
-	return e.child.Init(context)
+func (e *FilterExecutor) Init(ctx *ExecutorContext) error {
+	return e.child.Init(ctx)
 }
 
 func (e *FilterExecutor) Next() bool {
+	// A NULL predicate result counts as false, as in SQL.
 	for e.child.Next() {
 		if planner.ExprIsTrue(e.plan.Predicate.Eval(e.child.Current())) {
 			return true
 		}
 	}
-
 	return false
 }
 

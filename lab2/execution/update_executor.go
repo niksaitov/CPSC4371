@@ -25,6 +25,7 @@ type UpdateExecutor struct {
 	newKeyBufs [][]byte       // One new-key buffer per index.
 }
 
+// NewUpdateExecutor creates a new UpdateExecutor.
 func NewUpdateExecutor(plan *planner.UpdateNode, child Executor, tableHeap *TableHeap, indexes []indexing.Index) *UpdateExecutor {
 	return &UpdateExecutor{
 		modifyBase: modifyBase{name: "Update", child: child},
@@ -76,7 +77,7 @@ func (e *UpdateExecutor) updateRow(oldRow storage.Tuple) error {
 		oldKey := buildKey(md, oldRow, e.oldKeyBufs[i])
 		newKey := buildKey(md, newRow, e.newKeyBufs[i])
 		if bytes.Equal(oldKey.RawTuple, newKey.RawTuple) {
-			continue // key columns unchanged
+			continue // Key columns unchanged.
 		}
 		if err := idx.DeleteEntry(oldKey, rid, e.ctx.txn); err != nil {
 			return err

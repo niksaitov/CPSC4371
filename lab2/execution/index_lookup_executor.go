@@ -11,25 +11,25 @@ import (
 // range of keys, this executor efficiently retrieves only the tuples that match a specific equality key
 // (e.g., "SELECT * FROM users WHERE id = 5").
 type IndexLookupExecutor struct {
-	// Fill me in!
 	plan *planner.IndexLookupNode
 	idx  indexing.Index
 	th   *TableHeap
 	ctx  *ExecutorContext
-	rids []common.RecordID // matching rids, fetched in Init
-	pos  int               // index of the next rid to read
-	buf  []byte
+	rids []common.RecordID // Matching RIDs, fetched in Init.
+	pos  int               // Index of the next RID to read.
+	buf  []byte            // Tuple buffer ReadTuple copies into, reused for every tuple.
 	cur  storage.Tuple
 	err  error
-	open bool // Init called and Close not yet called
+	open bool // Init called and Close not yet called.
 }
 
+// NewIndexLookupExecutor creates a new IndexLookupExecutor.
 func NewIndexLookupExecutor(plan *planner.IndexLookupNode, index indexing.Index, tableHeap *TableHeap) *IndexLookupExecutor {
 	return &IndexLookupExecutor{
 		plan: plan,
 		idx:  index,
 		th:   tableHeap,
-		buf:  make([]byte, tableHeap.desc.BytesPerTuple()),
+		buf:  make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
 	}
 }
 
@@ -38,13 +38,12 @@ func (e *IndexLookupExecutor) PlanNode() planner.PlanNode {
 }
 
 func (e *IndexLookupExecutor) Init(ctx *ExecutorContext) error {
-
 	e.ctx = ctx
 	e.err = nil
 	e.pos = 0
 	e.open = true
 
-	// Reuse the rid buffer across Init calls.
+	// Reuse the RID buffer across Init calls.
 	e.rids, e.err = e.idx.ScanKey(e.plan.EqualityKey, e.rids[:0], ctx.txn)
 	return e.err
 }
@@ -61,7 +60,7 @@ func (e *IndexLookupExecutor) Next() bool {
 		e.err = err
 		return false
 	}
-	e.cur = storage.FromRawTuple(e.buf, e.th.desc, rid)
+	e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
 	return true
 }
 
@@ -70,15 +69,15 @@ func (e *IndexLookupExecutor) Current() storage.Tuple {
 	return e.cur
 }
 
+func (e *IndexLookupExecutor) Error() error {
+	return e.err
+}
+
 func (e *IndexLookupExecutor) Close() error {
 	common.Assert(e.open, "IndexLookup: Close called before Init or twice")
 	e.open = false
-	// No iterator to release; drop the fetched rids.
+	// No iterator to release; drop the fetched RIDs.
 	e.rids = e.rids[:0]
 	e.pos = 0
 	return nil
-}
-
-func (e *IndexLookupExecutor) Error() error {
-	return e.err
 }

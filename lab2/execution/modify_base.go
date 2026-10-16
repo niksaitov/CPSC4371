@@ -26,7 +26,7 @@ func (b *modifyBase) Init(ctx *ExecutorContext) error {
 	b.ctx = ctx
 	b.err = nil
 	b.done = false
-	b.open = true // set before child.Init so a failed Init can still be closed
+	b.open = true // Set before child.Init so a failed Init can still be closed.
 
 	// Executor contract: Init supports re-runs, so no need to close the child first.
 	if err := b.child.Init(ctx); err != nil {
@@ -69,6 +69,10 @@ func (b *modifyBase) Current() storage.Tuple {
 	return b.cur
 }
 
+func (b *modifyBase) Error() error {
+	return b.err
+}
+
 func (b *modifyBase) Close() error {
 	common.Assert(b.open, "%s: Close called before Init or twice", b.name)
 	b.open = false
@@ -77,10 +81,6 @@ func (b *modifyBase) Close() error {
 		b.err = err
 	}
 	return err
-}
-
-func (b *modifyBase) Error() error {
-	return b.err
 }
 
 // newKeyBufs allocates one key buffer per index, sized to that index's key.

@@ -20,6 +20,7 @@ type InsertExecutor struct {
 	keyBufs [][]byte // One key buffer per index, reused for every insert.
 }
 
+// NewInsertExecutor creates a new InsertExecutor.
 func NewInsertExecutor(plan *planner.InsertNode, child Executor, tableHeap *TableHeap, indexes []indexing.Index) *InsertExecutor {
 	return &InsertExecutor{
 		modifyBase: modifyBase{name: "Insert", child: child},

@@ -17,6 +17,7 @@ type DeleteExecutor struct {
 	keyBufs [][]byte // One key buffer per index, reused for every delete.
 }
 
+// NewDeleteExecutor creates a new DeleteExecutor.
 func NewDeleteExecutor(plan *planner.DeleteNode, child Executor, tableHeap *TableHeap, indexes []indexing.Index) *DeleteExecutor {
 	return &DeleteExecutor{
 		modifyBase: modifyBase{name: "Delete", child: child},

@@ -8,22 +8,20 @@ import (
 
 // SeqScanExecutor implements a sequential scan over a table.
 type SeqScanExecutor struct {
-	// Fill me in!
+	plan *planner.SeqScanNode
 	th   *TableHeap
 	iter TableHeapIterator
-	plan *planner.SeqScanNode
-	buf  []byte
+	buf  []byte // Tuple buffer the iterator copies into, reused for every tuple.
 	cur  storage.Tuple
 	err  error
-	open bool // Init called and Close not yet called
+	open bool // Init called and Close not yet called.
 }
 
 // NewSeqScanExecutor creates a new SeqScanExecutor.
 func NewSeqScanExecutor(plan *planner.SeqScanNode, tableHeap *TableHeap) *SeqScanExecutor {
-
 	return &SeqScanExecutor{
-		th:   tableHeap,
 		plan: plan,
+		th:   tableHeap,
 		buf:  make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
 	}
 }
@@ -32,8 +30,7 @@ func (e *SeqScanExecutor) PlanNode() planner.PlanNode {
 	return e.plan
 }
 
-func (e *SeqScanExecutor) Init(context *ExecutorContext) error {
-
+func (e *SeqScanExecutor) Init(ctx *ExecutorContext) error {
 	e.err = nil
 	e.open = true
 
@@ -46,7 +43,7 @@ func (e *SeqScanExecutor) Init(context *ExecutorContext) error {
 		}
 	}
 
-	iter, err := e.th.Iterator(context.txn, e.plan.Mode, e.buf)
+	iter, err := e.th.Iterator(ctx.txn, e.plan.Mode, e.buf)
 	if err != nil {
 		e.err = err
 		return err
@@ -61,7 +58,7 @@ func (e *SeqScanExecutor) Next() bool {
 		return false
 	}
 	if !e.iter.Next() {
-		e.err = e.iter.Error() // nil at normal end of scan
+		e.err = e.iter.Error() // Nil at the normal end of the scan.
 		return false
 	}
 
@@ -70,7 +67,6 @@ func (e *SeqScanExecutor) Next() bool {
 		e.th.StorageSchema(),
 		e.iter.CurrentRID(),
 	)
-
 	return true
 }
 
@@ -86,7 +82,7 @@ func (e *SeqScanExecutor) Error() error {
 func (e *SeqScanExecutor) Close() error {
 	common.Assert(e.open, "SeqScan: Close called before Init or twice")
 	e.open = false
-	if e.iter.IsNil() { // Init failed before an iterator was opened
+	if e.iter.IsNil() { // Init failed before an iterator was opened.
 		return nil
 	}
 	err := e.iter.Close()

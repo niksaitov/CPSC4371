@@ -11,24 +11,24 @@ import (
 // It iterates through the B+Tree (or other index type) starting from a specific key
 // and traversing in a specific direction (Forward or Backward).
 type IndexScanExecutor struct {
-	// Fill me in!
 	plan *planner.IndexScanNode
 	idx  indexing.Index
 	th   *TableHeap
-	iter indexing.ScanIterator
 	ctx  *ExecutorContext
-	buf  []byte
+	iter indexing.ScanIterator
+	buf  []byte // Tuple buffer ReadTuple copies into, reused for every tuple.
 	cur  storage.Tuple
 	err  error
-	open bool // Init called and Close not yet called
+	open bool // Init called and Close not yet called.
 }
 
+// NewIndexScanExecutor creates a new IndexScanExecutor.
 func NewIndexScanExecutor(plan *planner.IndexScanNode, index indexing.Index, tableHeap *TableHeap) *IndexScanExecutor {
 	return &IndexScanExecutor{
 		plan: plan,
 		idx:  index,
 		th:   tableHeap,
-		buf:  make([]byte, tableHeap.desc.BytesPerTuple()),
+		buf:  make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
 	}
 }
 
@@ -37,7 +37,6 @@ func (e *IndexScanExecutor) PlanNode() planner.PlanNode {
 }
 
 func (e *IndexScanExecutor) Init(ctx *ExecutorContext) error {
-
 	e.ctx = ctx
 	e.err = nil
 	e.open = true
@@ -66,7 +65,7 @@ func (e *IndexScanExecutor) Next() bool {
 		return false
 	}
 	if !e.iter.Next() {
-		e.err = e.iter.Error() // nil at normal end of scan
+		e.err = e.iter.Error() // Nil at the normal end of the scan.
 		return false
 	}
 
@@ -75,7 +74,7 @@ func (e *IndexScanExecutor) Next() bool {
 		e.err = err
 		return false
 	}
-	e.cur = storage.FromRawTuple(e.buf, e.th.desc, rid)
+	e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
 	return true
 }
 
@@ -84,10 +83,14 @@ func (e *IndexScanExecutor) Current() storage.Tuple {
 	return e.cur
 }
 
+func (e *IndexScanExecutor) Error() error {
+	return e.err
+}
+
 func (e *IndexScanExecutor) Close() error {
 	common.Assert(e.open, "IndexScan: Close called before Init or twice")
 	e.open = false
-	if e.iter == nil { // Init failed before an iterator was opened
+	if e.iter == nil { // Init failed before an iterator was opened.
 		return nil
 	}
 	err := e.iter.Close()
@@ -96,8 +99,4 @@ func (e *IndexScanExecutor) Close() error {
 		e.err = err
 	}
 	return err
-}
-
-func (e *IndexScanExecutor) Error() error {
-	return e.err
 }
