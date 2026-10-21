@@ -47,4 +47,4 @@ reproduce them. Finding my way around the codebase also took a significant amoun
 
 The eviction liveness tests behaved differently on our machines than on Gradescope: code that passed reliably for us
 failed there. It would help if the local test setup matched the grading environment more closely, or, failing that,
-if the handout warned that the Gradescope machines have very little memory and said exactly how much.
+if the handout warned that the Gradescope machines have small amounts of memory and said exactly how much.
