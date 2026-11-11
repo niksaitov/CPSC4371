@@ -2,7 +2,7 @@ package transaction
 
 import (
 	"slices"
-	
+
 	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/storage"
 )
@@ -132,6 +132,15 @@ func (txn *TransactionContext) AcquireLock(tag DBLockTag, mode DBLockMode) error
 	}
 	txn.heldLocks[tag] = mode
 	return nil
+}
+
+// DiscardLastLogRecord drops the most recently buffered log record. Call it when appending
+// that record to the WAL failed: the change was never applied, so Abort must not undo it.
+//
+// Note from Nikita: no public test injects an Append failure on the forward (non-CLR) path,
+// so this is not covered by tests.
+func (txn *TransactionContext) DiscardLastLogRecord() {
+	txn.logRecords.pop()
 }
 
 // HeldLock returns the lock mode this transaction currently holds on the specified resource,
