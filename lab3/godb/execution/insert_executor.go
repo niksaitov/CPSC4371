@@ -12,33 +12,49 @@ import (
 //
 // For this course, you may assume that the child does not read from the table you are inserting into
 type InsertExecutor struct {
-	// Fill me in!
+	modifyBase
+	plan    *planner.InsertNode
+	th      *TableHeap
+	indexes []indexing.Index
+	buf     []byte   // Serialized row, reused for every insert.
+	keyBufs [][]byte // One key buffer per index, reused for every insert.
 }
 
+// NewInsertExecutor creates a new InsertExecutor.
 func NewInsertExecutor(plan *planner.InsertNode, child Executor, tableHeap *TableHeap, indexes []indexing.Index) *InsertExecutor {
-	panic("unimplemented")
+	return &InsertExecutor{
+		modifyBase: modifyBase{name: "Insert", child: child},
+		plan:       plan,
+		th:         tableHeap,
+		indexes:    indexes,
+		buf:        make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
+		keyBufs:    newKeyBufs(indexes),
+	}
 }
 
 func (e *InsertExecutor) PlanNode() planner.PlanNode {
-	panic("unimplemented")
+	return e.plan
 }
 
-func (e *InsertExecutor) Init(ctx *ExecutorContext) error {
-	panic("unimplemented")
-}
-
+// Next drains the child, inserting every row into the heap and all indexes,
+// then emits a single tuple holding the number of inserted rows.
 func (e *InsertExecutor) Next() bool {
-	panic("unimplemented")
+	return e.run(e.insertRow)
 }
 
-func (e *InsertExecutor) Current() storage.Tuple {
-	panic("unimplemented")
-}
+func (e *InsertExecutor) insertRow(row storage.Tuple) error {
+	// Child tuples may be virtual (e.g. from Values), so serialize before inserting.
+	row = row.WriteToBuffer(e.buf, e.th.StorageSchema())
+	rid, err := e.th.InsertTuple(e.ctx.txn, e.buf)
+	if err != nil {
+		return err
+	}
 
-func (e *InsertExecutor) Close() error {
-	panic("unimplemented")
-}
-
-func (e *InsertExecutor) Error() error {
-	panic("unimplemented")
+	for i, idx := range e.indexes {
+		key := buildKey(idx.Metadata(), row, e.keyBufs[i])
+		if err := idx.InsertEntry(key, rid, e.ctx.txn); err != nil {
+			return err
+		}
+	}
+	return nil
 }

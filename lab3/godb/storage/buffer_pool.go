@@ -1,8 +1,14 @@
 package storage
 
 import (
+	"sync/atomic"
+
+	"github.com/puzpuzpuz/xsync/v3"
 	"mit.edu/dsg/godb/common"
 )
+
+// maxUsage caps a frame's usage count, i.e. how many sweeps it survives without being used.
+const maxUsage = 3
 
 // BufferPool manages the reading and writing of database pages between the DiskFileManager and memory.
 // It acts as a central cache to keep "hot" pages in memory with fixed capacity and selectively evicts
@@ -12,7 +18,13 @@ import (
 // To get full credit, you likely need to do better than coarse-grained latching (i.e., a global latch for the entire
 // BufferPool instance).
 type BufferPool struct {
-	// add more fields here...
+	frames    []PageFrame
+	pageTable *xsync.MapOf[common.PageID, int]
+
+	usageCount     []atomic.Uint64
+	epoch          atomic.Uint64
+	evictCheck     atomic.Uint64
+	storageManager DBFileManager
 }
 
 // NewBufferPool creates a new BufferPool with a fixed capacity defined by numPages. It requires a
@@ -20,12 +32,78 @@ type BufferPool struct {
 //
 // Hint: You will need to worry about logManager until Lab 3
 func NewBufferPool(numPages int, storageManager DBFileManager, logManager LogManager) *BufferPool {
-	panic("unimplemented")
+	return &BufferPool{
+		frames:    make([]PageFrame, numPages),
+		pageTable: xsync.NewMapOf[common.PageID, int](),
+
+		usageCount:     make([]atomic.Uint64, numPages),
+		storageManager: storageManager,
+	}
 }
 
 // StorageManager returns the underlying disk manager.
 func (bp *BufferPool) StorageManager() DBFileManager {
-	panic("unimplemented")
+	return bp.storageManager
+}
+
+// tryPinCached pins and returns pageID's frame if the page is already cached, or returns nil.
+// A hit also bumps the frame's usage count (capped at maxUsage) for the eviction policy.
+func (bp *BufferPool) tryPinCached(pageID common.PageID) *PageFrame {
+	index, hit := bp.pageTable.Load(pageID)
+	if !hit {
+		return nil
+	}
+
+	frame := &bp.frames[index]
+	frame.mu.Lock()
+
+	if !frame.valid || frame.pageID != pageID {
+		frame.mu.Unlock()
+		return nil
+	}
+	frame.pinCount++
+
+	// Bumped under frame.mu, which is also held when the eviction sweep decides on a victim.
+	epoch := bp.epoch.Load()
+	hotness := uint64(0)
+	if cur := bp.usageCount[index].Load(); cur > epoch {
+		hotness = cur - epoch
+	}
+	if hotness < maxUsage {
+		bp.usageCount[index].Store(epoch + hotness + 1)
+	}
+
+	frame.mu.Unlock()
+	return frame
+}
+
+// findEviction sweeps the frames clock-style for an unpinned frame whose usage count has expired,
+// advancing the epoch after every full sweep. It returns the frame's index with frame.mu held.
+func (bp *BufferPool) findEviction() int {
+	n := len(bp.frames)
+	for {
+		epoch := bp.epoch.Load()
+		start := int(bp.evictCheck.Load() % uint64(n))
+		for k := 0; k < n; k++ {
+			index := start + k
+			if index >= n {
+				index -= n
+			}
+			if bp.usageCount[index].Load() > epoch {
+				continue
+			}
+			frame := &bp.frames[index]
+			if !frame.mu.TryLock() {
+				continue
+			}
+			if frame.pinCount <= 0 && bp.usageCount[index].Load() <= epoch {
+				bp.evictCheck.Store(uint64(index + 1))
+				return index
+			}
+			frame.mu.Unlock()
+		}
+		bp.epoch.CompareAndSwap(epoch, epoch+1)
+	}
 }
 
 // GetPage retrieves a page from the buffer pool, ensuring it is pinned (i.e. prevented from eviction until
@@ -33,20 +111,132 @@ func (bp *BufferPool) StorageManager() DBFileManager {
 // present, the method must first make space by selecting a victim frame to evict
 // (potentially writing it to disk if dirty), and then read the requested page from disk into that frame.
 func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
-	panic("unimplemented")
+	for {
+		// Try to pin the page if it is cached.
+		page := bp.tryPinCached(pageID)
+		if page != nil {
+			return page, nil
+		}
+
+		// Find a frame to evict; it comes back locked.
+		evictIndex := bp.findEviction()
+
+		// Claim the page.
+		_, loaded := bp.pageTable.LoadOrStore(pageID, evictIndex)
+		if loaded {
+			bp.frames[evictIndex].mu.Unlock()
+			continue
+		}
+
+		frame := &bp.frames[evictIndex]
+		oldID := frame.pageID
+
+		// Evict the old page.
+		if frame.valid {
+			if frame.dirty {
+				// A valid, dirty frame must be written to disk first.
+				file, err := bp.storageManager.GetDBFile(oldID.Oid)
+				if err != nil {
+					bp.pageTable.Delete(pageID)
+					frame.mu.Unlock()
+					return nil, err
+				}
+
+				err = file.WritePage(int(oldID.PageNum), frame.Bytes[:])
+				if err != nil {
+					bp.pageTable.Delete(pageID)
+					frame.mu.Unlock()
+					return nil, err
+				}
+			}
+			// Drop the old page from the page table.
+			bp.pageTable.Delete(oldID)
+		}
+
+		// Initialize the frame for the new page.
+		frame.pageID = pageID
+		frame.valid = false
+		frame.dirty = false
+
+		// Get the file and read in the new page.
+		file, err := bp.storageManager.GetDBFile(pageID.Oid)
+		if err != nil {
+			bp.pageTable.Delete(pageID)
+			frame.mu.Unlock()
+			return nil, err
+		}
+
+		frame.PageLatch.Lock()
+		err = file.ReadPage(int(pageID.PageNum), frame.Bytes[:])
+		frame.PageLatch.Unlock()
+		if err != nil {
+			bp.pageTable.Delete(pageID)
+			frame.mu.Unlock()
+			return nil, err
+		}
+
+		frame.valid = true
+		frame.pinCount = 1
+		bp.usageCount[evictIndex].Store(0)
+
+		frame.mu.Unlock()
+		return frame, nil
+	}
 }
 
 // UnpinPage indicates that the caller is done using a page. It unpins the page, making the page potentially evictable
 // if no other thread is accessing it. If the setDirty flag is true, the page is marked as modified, ensuring
 // it will be written back to disk before eviction.
 func (bp *BufferPool) UnpinPage(frame *PageFrame, setDirty bool) {
-	panic("unimplemented")
+	frame.mu.Lock()
+	if frame.pinCount == 0 {
+		frame.mu.Unlock()
+		panic("pincount already 0")
+	}
+
+	frame.pinCount--
+	if setDirty {
+		frame.dirty = true
+	}
+	frame.mu.Unlock()
 }
 
 // FlushAllPages flushes all dirty pages to disk that have an LSN less than `flushedUntil`, regardless of pins.
 // This is typically called during a checkpoint or Shutdown to ensure durability, but also useful for tests
 func (bp *BufferPool) FlushAllPages() error {
-	panic("unimplemented")
+	for i := 0; i < len(bp.frames); i++ {
+		frame := &bp.frames[i]
+		frame.mu.Lock()
+
+		if !frame.dirty || !frame.valid {
+			frame.mu.Unlock()
+			continue
+		}
+
+		pageID := frame.pageID
+		frame.dirty = false
+
+		file, err := bp.storageManager.GetDBFile(pageID.Oid)
+		if err != nil {
+			frame.dirty = true
+			frame.mu.Unlock()
+			return err
+		}
+
+		frame.PageLatch.RLock()
+		err = file.WritePage(int(pageID.PageNum), frame.Bytes[:])
+		if err != nil {
+			frame.dirty = true
+			frame.PageLatch.RUnlock()
+			frame.mu.Unlock()
+			return err
+		}
+
+		frame.PageLatch.RUnlock()
+		frame.mu.Unlock()
+	}
+
+	return nil
 }
 
 // GetDirtyPageTableSnapshot returns a map of all currently dirty pages and their RecoveryLSN.
