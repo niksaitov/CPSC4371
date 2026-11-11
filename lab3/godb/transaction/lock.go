@@ -72,6 +72,24 @@ func (m DBLockMode) String() string {
 	return "Unknown lock mode"
 }
 
+// Covers reports whether holding mode m already grants every permission of mode other,
+// i.e. requesting other while holding m is a no-op.
+func (m DBLockMode) Covers(other DBLockMode) bool {
+	switch m {
+	case LockModeX:
+		return true
+	case LockModeSIX:
+		return other != LockModeX
+	case LockModeS:
+		return other == LockModeS || other == LockModeIS
+	case LockModeIX:
+		return other == LockModeIX || other == LockModeIS
+	case LockModeIS:
+		return other == LockModeIS
+	}
+	return false
+}
+
 // LockManager manages the granting, releasing, and waiting of locks on database resources.
 type LockManager struct {
 	// Add fields here
@@ -81,6 +99,11 @@ type LockManager struct {
 func NewLockManager() *LockManager {
 	return &LockManager{}
 }
+
+// Note from Nikita: calling Lock(..., strongLock, ...) while holding a weaker lock
+// should upgrade to stronger lock.
+// For lock hirearchy, check Covers (line 77)
+// S and IX are incomparable.
 
 // Lock acquires a lock on a specific resource (Table or Tuple) with the requested mode. If the lock cannot be acquired
 // immediately, the transaction blocks until it is granted or aborted. It returns nil if the lock is successfully
