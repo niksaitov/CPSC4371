@@ -1,6 +1,8 @@
 package execution
 
 import (
+	"errors"
+
 	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/indexing"
 	"mit.edu/dsg/godb/planner"
@@ -11,24 +13,26 @@ import (
 // It iterates through the B+Tree (or other index type) starting from a specific key
 // and traversing in a specific direction (Forward or Backward).
 type IndexScanExecutor struct {
-	plan *planner.IndexScanNode
-	idx  indexing.Index
-	th   *TableHeap
-	ctx  *ExecutorContext
-	iter indexing.ScanIterator
-	buf  []byte // Tuple buffer ReadTuple copies into, reused for every tuple.
-	cur  storage.Tuple
-	err  error
-	open bool // Init called and Close not yet called.
+	plan   *planner.IndexScanNode
+	idx    indexing.Index
+	th     *TableHeap
+	ctx    *ExecutorContext
+	iter   indexing.ScanIterator
+	buf    []byte // Tuple buffer ReadTuple copies into, reused for every tuple.
+	keyBuf []byte // Scratch buffer for rebuilding the tuple's index key.
+	cur    storage.Tuple
+	err    error
+	open   bool // Init called and Close not yet called.
 }
 
 // NewIndexScanExecutor creates a new IndexScanExecutor.
 func NewIndexScanExecutor(plan *planner.IndexScanNode, index indexing.Index, tableHeap *TableHeap) *IndexScanExecutor {
 	return &IndexScanExecutor{
-		plan: plan,
-		idx:  index,
-		th:   tableHeap,
-		buf:  make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
+		plan:   plan,
+		idx:    index,
+		th:     tableHeap,
+		buf:    make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
+		keyBuf: make([]byte, index.Metadata().KeySize()),
 	}
 }
 
@@ -64,18 +68,35 @@ func (e *IndexScanExecutor) Next() bool {
 	if e.err != nil {
 		return false
 	}
-	if !e.iter.Next() {
-		e.err = e.iter.Error() // Nil at the normal end of the scan.
-		return false
+
+	for e.iter.Next() {
+		rid := e.iter.Value()
+
+		err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate)
+
+		// Ignore logical deletions. Index entry removal is deferred until commit.
+		if errors.Is(err, ErrTupleDeleted) {
+			continue
+		}
+
+		// If got here, err != ErrTupleDeleted.
+		if err != nil {
+			e.err = err
+			return false
+		}
+
+		e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
+		key := buildKey(e.idx.Metadata(), e.cur, e.keyBuf)
+
+		// Stale entry. Key updated.
+		if !key.Equals(e.iter.Key()) {
+			continue
+		}
+		return true
 	}
 
-	rid := e.iter.Value()
-	if err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate); err != nil {
-		e.err = err
-		return false
-	}
-	e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
-	return true
+	e.err = e.iter.Error() // Nil at the normal end of the scan.
+	return false
 }
 
 func (e *IndexScanExecutor) Current() storage.Tuple {

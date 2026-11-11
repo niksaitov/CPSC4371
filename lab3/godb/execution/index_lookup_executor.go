@@ -1,6 +1,8 @@
 package execution
 
 import (
+	"errors"
+
 	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/indexing"
 	"mit.edu/dsg/godb/planner"
@@ -11,25 +13,27 @@ import (
 // range of keys, this executor efficiently retrieves only the tuples that match a specific equality key
 // (e.g., "SELECT * FROM users WHERE id = 5").
 type IndexLookupExecutor struct {
-	plan *planner.IndexLookupNode
-	idx  indexing.Index
-	th   *TableHeap
-	ctx  *ExecutorContext
-	rids []common.RecordID // Matching RIDs, fetched in Init.
-	pos  int               // Index of the next RID to read.
-	buf  []byte            // Tuple buffer ReadTuple copies into, reused for every tuple.
-	cur  storage.Tuple
-	err  error
-	open bool // Init called and Close not yet called.
+	plan   *planner.IndexLookupNode
+	idx    indexing.Index
+	th     *TableHeap
+	ctx    *ExecutorContext
+	rids   []common.RecordID // Matching RIDs, fetched in Init.
+	pos    int               // Index of the next RID to read.
+	buf    []byte            // Tuple buffer ReadTuple copies into, reused for every tuple.
+	keyBuf []byte            // Scratch buffer for rebuilding the tuple's index key.
+	cur    storage.Tuple
+	err    error
+	open   bool // Init called and Close not yet called.
 }
 
 // NewIndexLookupExecutor creates a new IndexLookupExecutor.
 func NewIndexLookupExecutor(plan *planner.IndexLookupNode, index indexing.Index, tableHeap *TableHeap) *IndexLookupExecutor {
 	return &IndexLookupExecutor{
-		plan: plan,
-		idx:  index,
-		th:   tableHeap,
-		buf:  make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
+		plan:   plan,
+		idx:    index,
+		th:     tableHeap,
+		buf:    make([]byte, tableHeap.StorageSchema().BytesPerTuple()),
+		keyBuf: make([]byte, index.Metadata().KeySize()),
 	}
 }
 
@@ -54,14 +58,34 @@ func (e *IndexLookupExecutor) Next() bool {
 		return false
 	}
 
-	rid := e.rids[e.pos]
-	e.pos++
-	if err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate); err != nil {
-		e.err = err
-		return false
+	for e.pos < len(e.rids) {
+		rid := e.rids[e.pos]
+		e.pos++
+
+		err := e.th.ReadTuple(e.ctx.txn, rid, e.buf, e.plan.ForUpdate)
+
+		// Ignore logical deletions. Index entry removal is deferred until commit.
+		if errors.Is(err, ErrTupleDeleted) {
+			continue
+		}
+
+		// If got here, err != ErrTupleDeleted.
+		if err != nil {
+			e.err = err
+			return false
+		}
+
+		e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
+		key := buildKey(e.idx.Metadata(), e.cur, e.keyBuf)
+
+		// Stale entry. Key updated.
+		if !key.Equals(e.plan.EqualityKey) {
+			continue
+		}
+		return true
 	}
-	e.cur = storage.FromRawTuple(e.buf, e.th.StorageSchema(), rid)
-	return true
+
+	return false
 }
 
 func (e *IndexLookupExecutor) Current() storage.Tuple {
