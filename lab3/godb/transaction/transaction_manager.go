@@ -70,6 +70,10 @@ func (tm *TransactionManager) Commit(txn *TransactionContext) error {
 	return nil
 }
 
+// Note from Nikita: when undoing an insert, mark the slot deleted, do NOT free it.
+// TableHeap.tryInsert (execution/table_heap.go) takes a tuple X lock while holding the page latch,
+// which is only deadlock-free if free slots are never locked. See the note there.
+
 // Abort stops a transaction and ensures its effects are rolled back
 func (tm *TransactionManager) Abort(txn *TransactionContext) error {
 	// Rollback In-Memory changes (Indexes)
