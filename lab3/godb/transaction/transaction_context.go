@@ -113,25 +113,55 @@ func (txn *TransactionContext) AddCommitTask(task IndexTask) {
 // held).  If the lock cannot be acquired immediately, this call may block or fail due
 // to a deadlock.
 func (txn *TransactionContext) AcquireLock(tag DBLockTag, mode DBLockMode) error {
-	panic("unimplemented")
+	held, ok := txn.heldLocks[tag]
+
+	if ok {
+		// Return if txn already holds a stronger lock.
+		if held.Covers(mode) {
+			return nil
+		}
+		// S -> IX do not cover each other. Upgrade to SIX.
+		if (held == LockModeS && mode == LockModeIX) ||
+			(held == LockModeIX && mode == LockModeS) {
+			mode = LockModeSIX
+		}
+	}
+
+	if err := txn.lm.Lock(txn.id, tag, mode); err != nil {
+		return err
+	}
+	txn.heldLocks[tag] = mode
+	return nil
 }
 
 // HeldLock returns the lock mode this transaction currently holds on the specified resource,
 // along with a boolean indicating whether any lock is held.
 func (txn *TransactionContext) HeldLock(tag DBLockTag) (DBLockMode, bool) {
-	panic("unimplemented")
+	mode, ok := txn.heldLocks[tag]
+	return mode, ok
 }
 
 // ReleaseAllLocks releases all locks held by this transaction.
 // This is typically called during the Commit or Abort phase of the transaction lifecycle.
 func (txn *TransactionContext) ReleaseAllLocks() {
-	panic("unimplemented")
+	var e error
+	for tag := range txn.heldLocks {
+		e = txn.lm.Unlock(txn.id, tag)
+		if e != nil {
+			panic("txn.ReleaseAllLocks(): error from Unlock()")
+		}
+	}
+	clear(txn.heldLocks)
 }
 
 // Reset clears the transaction context for reuse.
 // This is critical when using sync.Pool to avoid leaking data between users.
 func (txn *TransactionContext) Reset(id common.TransactionID) {
-	panic("unimplemented")
+	txn.logRecords.reset()
+	txn.ReleaseAllLocks()
+	txn.abortActions = txn.abortActions[:0]
+	txn.commitActions = txn.commitActions[:0]
+	txn.id = id
 }
 
 // NewTestTransactionContext creates a TransactionContext for use in tests that need
