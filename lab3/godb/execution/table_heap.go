@@ -107,6 +107,7 @@ func (tableHeap *TableHeap) InsertTuple(txn *transaction.TransactionContext, row
 
 // tryInsert attempts to place row in the given page. ok is false (with no error) if the page is full.
 // Acquires a tuple X lock if a slot for a new row is found.
+// Creates a new log entry after the lock is a acquired.
 func (tableHeap *TableHeap) tryInsert(pageNum int32, row storage.RawTuple, txn *transaction.TransactionContext) (rid common.RecordID, ok bool, err error) {
 	pid := common.PageID{Oid: tableHeap.oid, PageNum: pageNum}
 	frame, err := tableHeap.bufferPool.GetPage(pid)
@@ -140,10 +141,21 @@ func (tableHeap *TableHeap) tryInsert(pageNum int32, row storage.RawTuple, txn *
 			tableHeap.bufferPool.UnpinPage(frame, false)
 			return rid, false, err
 		}
+
+		record := txn.NewInsertRecord(rid, row)
+		lsn, err := tableHeap.logManager.Append(record)
+		if err != nil {
+			txn.DiscardLastLogRecord()
+			frame.PageLatch.Unlock()
+			tableHeap.bufferPool.UnpinPage(frame, false)
+			return rid, false, err
+		}
+		frame.MonotonicallyUpdateLSN(lsn)
 	}
 
 	copy(hp.AccessTuple(rid), row)
 	hp.MarkAllocated(rid, true)
+
 	frame.PageLatch.Unlock()
 	tableHeap.bufferPool.UnpinPage(frame, true)
 	return rid, true, nil
@@ -193,16 +205,16 @@ func (tableHeap *TableHeap) checkPage(pid common.PageID) error {
 
 // accessLive pins and latches rid's page (exclusively if write), and verifies rid names a live tuple:
 // ErrTupleNotFound if the slot is out of range or unallocated, ErrTupleDeleted if it is logically deleted.
-// On success the caller must call release(dirty), which unlatches and unpins the page, and may use hp until then.
+// On success the caller must call release(dirty), which unlatches and unpins the page, and may use frame until then.
 // On error nothing is held.
-func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (hp storage.HeapPage, release func(dirty bool), err error) {
+func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (frame *storage.PageFrame, release func(dirty bool), err error) {
 	err = tableHeap.checkPage(rid.PageID)
 	if err != nil {
-		return hp, nil, err
+		return nil, nil, err
 	}
-	frame, err := tableHeap.bufferPool.GetPage(rid.PageID)
+	frame, err = tableHeap.bufferPool.GetPage(rid.PageID)
 	if err != nil {
-		return hp, nil, err
+		return nil, nil, err
 	}
 
 	release = func(dirty bool) {
@@ -219,7 +231,7 @@ func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (hp stor
 		frame.PageLatch.RLock()
 	}
 
-	hp = frame.AsHeapPage()
+	hp := frame.AsHeapPage()
 	switch {
 	case rid.Slot < 0 || int(rid.Slot) >= hp.NumSlots() || !hp.IsAllocated(rid):
 		err = ErrTupleNotFound
@@ -228,9 +240,9 @@ func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (hp stor
 	}
 	if err != nil {
 		release(false)
-		return hp, nil, err
+		return nil, nil, err
 	}
-	return hp, release, nil
+	return frame, release, nil
 }
 
 // lockTuple acquires tableMode on this table, then tupleMode on rid, on behalf of txn.
@@ -258,12 +270,23 @@ func (tableHeap *TableHeap) DeleteTuple(txn *transaction.TransactionContext, rid
 		return err
 	}
 
-	hp, release, err := tableHeap.accessLive(rid, true)
+	frame, release, err := tableHeap.accessLive(rid, true)
 	if err != nil {
 		return err
 	}
 
-	hp.MarkDeleted(rid, true)
+	if txn != nil {
+		record := txn.NewDeleteRecord(rid)
+		lsn, err := tableHeap.logManager.Append(record)
+		if err != nil {
+			txn.DiscardLastLogRecord()
+			release(false)
+			return err
+		}
+		frame.MonotonicallyUpdateLSN(lsn)
+	}
+
+	frame.AsHeapPage().MarkDeleted(rid, true)
 	release(true)
 	return nil
 }
@@ -286,11 +309,11 @@ func (tableHeap *TableHeap) ReadTuple(txn *transaction.TransactionContext, rid c
 		return fmt.Errorf("ReadTuple: buffer is %d bytes, need %d", len(buffer), tableHeap.desc.BytesPerTuple())
 	}
 
-	hp, release, err := tableHeap.accessLive(rid, false)
+	frame, release, err := tableHeap.accessLive(rid, false)
 	if err != nil {
 		return err
 	}
-	copy(buffer, hp.AccessTuple(rid))
+	copy(buffer, frame.AsHeapPage().AccessTuple(rid))
 	release(false)
 	return nil
 }
@@ -307,9 +330,23 @@ func (tableHeap *TableHeap) UpdateTuple(txn *transaction.TransactionContext, rid
 		return fmt.Errorf("UpdateTuple: tuple is %d bytes, expected %d", len(updatedTuple), tableHeap.desc.BytesPerTuple())
 	}
 
-	hp, release, err := tableHeap.accessLive(rid, true)
+	frame, release, err := tableHeap.accessLive(rid, true)
 	if err != nil {
 		return err
+	}
+
+	hp := frame.AsHeapPage()
+	oldTuple := hp.AccessTuple(rid)
+
+	if txn != nil {
+		record := txn.NewUpdateRecord(rid, oldTuple, updatedTuple)
+		lsn, err := tableHeap.logManager.Append(record)
+		if err != nil {
+			txn.DiscardLastLogRecord()
+			release(false)
+			return err
+		}
+		frame.MonotonicallyUpdateLSN(lsn)
 	}
 
 	copy(hp.AccessTuple(rid), updatedTuple)
