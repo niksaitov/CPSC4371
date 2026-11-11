@@ -25,6 +25,7 @@ type BufferPool struct {
 	epoch          atomic.Uint64
 	evictCheck     atomic.Uint64
 	storageManager DBFileManager
+	logManager     LogManager
 }
 
 // NewBufferPool creates a new BufferPool with a fixed capacity defined by numPages. It requires a
@@ -38,6 +39,7 @@ func NewBufferPool(numPages int, storageManager DBFileManager, logManager LogMan
 
 		usageCount:     make([]atomic.Uint64, numPages),
 		storageManager: storageManager,
+		logManager:     logManager,
 	}
 }
 
@@ -134,8 +136,18 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 		// Evict the old page.
 		if frame.valid {
 			if frame.dirty {
+				var err error
+				var file DBFile
+				// The log must be durable up to the page's LSN before the page is written.
+				// The frame is unpinned and we hold frame.mu, so nobody can modify it (or its LSN) meanwhile.
+				err = bp.logManager.WaitUntilFlushed(frame.LSN())
+				if err != nil {
+					bp.pageTable.Delete(pageID)
+					frame.mu.Unlock()
+					return nil, err
+				}
 				// A valid, dirty frame must be written to disk first.
-				file, err := bp.storageManager.GetDBFile(oldID.Oid)
+				file, err = bp.storageManager.GetDBFile(oldID.Oid)
 				if err != nil {
 					bp.pageTable.Delete(pageID)
 					frame.mu.Unlock()
@@ -214,25 +226,29 @@ func (bp *BufferPool) FlushAllPages() error {
 		}
 
 		pageID := frame.pageID
-		frame.dirty = false
-
 		file, err := bp.storageManager.GetDBFile(pageID.Oid)
 		if err != nil {
-			frame.dirty = true
 			frame.mu.Unlock()
 			return err
 		}
 
+		// The page may be pinned, so latch it before reading its LSN.
 		frame.PageLatch.RLock()
-		err = file.WritePage(int(pageID.PageNum), frame.Bytes[:])
+		err = bp.logManager.WaitUntilFlushed(frame.LSN())
 		if err != nil {
-			frame.dirty = true
 			frame.PageLatch.RUnlock()
 			frame.mu.Unlock()
 			return err
 		}
 
+		err = file.WritePage(int(pageID.PageNum), frame.Bytes[:])
 		frame.PageLatch.RUnlock()
+		if err != nil {
+			frame.mu.Unlock()
+			return err
+		}
+
+		frame.dirty = false
 		frame.mu.Unlock()
 	}
 
