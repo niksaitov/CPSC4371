@@ -1,6 +1,8 @@
 package transaction
 
 import (
+	"slices"
+	
 	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/storage"
 )
@@ -16,39 +18,64 @@ type logRecordBuffer struct {
 	offsets []int
 }
 
+const InitialBufferSize int = 256
+
 // newLogRecordBuffer creates a stack with some pre-allocated capacity.
 func newLogRecordBuffer() *logRecordBuffer {
-	panic("unimplemented")
+	log := &logRecordBuffer{}
+	log.buffer = make([]byte, 0, InitialBufferSize)
+	return log
 }
 
 // allocate reserves `totalSize` bytes in the buffer for a new record.
 // It returns a slice referencing the allocated space.
 // It also records the offset of this new record, effectively pushing it onto the stack.
 func (s *logRecordBuffer) allocate(totalSize int) []byte {
-	panic("unimplemented")
+	start := len(s.buffer)
+	end := start + totalSize
+
+	// Grow underlying arr to guarantee space for totalSize more elements.
+	s.buffer = slices.Grow(s.buffer, totalSize)
+	// Reslice to fill buffer entries and increase len
+	s.buffer = s.buffer[:end]
+
+	s.offsets = append(s.offsets, start)
+	return s.buffer[start:end:end]
 }
 
 // len returns the number of records currently stored in the buffer.
 func (s *logRecordBuffer) len() int {
-	panic("unimplemented")
+	return len(s.offsets)
 }
 
 // get returns the LogRecord at the specified index `i`.
 // The index `i` corresponds to the order of insertion (0 is the first record).
 func (s *logRecordBuffer) get(i int) storage.LogRecord {
-	panic("unimplemented")
+	start := s.offsets[i]
+	end := len(s.buffer)
+	if i+1 < s.len() {
+		end = s.offsets[i+1]
+	}
+
+	return storage.AsLogRecord(s.buffer[start:end])
 }
 
 // pop removes the most recently added record from the buffer.
 // This effectively rewinds the stack by one record.
 func (s *logRecordBuffer) pop() {
-	panic("unimplemented")
+	if s.len() == 0 {
+		panic("logRecordBuffer.pop(): attempting to pop from an empty buffer")
+	}
+	newEnd := s.offsets[len(s.offsets)-1]
+	s.buffer = s.buffer[:newEnd]
+	s.offsets = s.offsets[:len(s.offsets)-1]
 }
 
 // reset clears the buffer (sets length to 0) without releasing the underlying memory.
 // This is used when reusing the TransactionContext.
 func (s *logRecordBuffer) reset() {
-	panic("unimplemented")
+	s.buffer = s.buffer[:0]
+	s.offsets = s.offsets[:0]
 }
 
 // TransactionContext holds the runtime state of a single transaction.
