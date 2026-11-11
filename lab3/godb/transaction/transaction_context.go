@@ -64,7 +64,7 @@ func (s *logRecordBuffer) get(i int) storage.LogRecord {
 // This effectively rewinds the stack by one record.
 func (s *logRecordBuffer) pop() {
 	if s.len() == 0 {
-		panic("logRecordBuffer.pop: attempting to pop from an empty buffer")
+		panic("pop: attempting to pop from an empty buffer")
 	}
 	newEnd := s.offsets[len(s.offsets)-1]
 	s.buffer = s.buffer[:newEnd]
@@ -157,7 +157,7 @@ func (txn *TransactionContext) ReleaseAllLocks() {
 	for tag := range txn.heldLocks {
 		e = txn.lm.Unlock(txn.id, tag)
 		if e != nil {
-			panic("txn.ReleaseAllLocks: error from Unlock")
+			panic("ReleaseAllLocks: error from Unlock")
 		}
 	}
 	clear(txn.heldLocks)
