@@ -1,0 +1,124 @@
+package storage
+
+import (
+	"math"
+	"math/bits"
+	"unsafe"
+
+	"mit.edu/dsg/godb/common"
+)
+
+// Bitmap provides a convenient interface for manipulating bits in a byte slice.
+// It does not own the underlying bytes; instead, it provides a structured view over
+// an existing buffer (e.g., a database page).
+//
+// The implementation should be optimized for performance by performing word-level (uint64)
+// operations during scans to skip full blocks of set bits.
+type Bitmap struct {
+	words   []uint64
+	numBits int
+}
+
+// AsBitmap creates a Bitmap view over the provided byte slice.
+//
+// Constraints:
+// 1. data must be aligned to 8 bytes to allow safe casting to uint64.
+// 2. data must be large enough to contain numBits (rounded up to the nearest 8-byte word).
+func AsBitmap(data []byte, numBits int) Bitmap {
+	common.Assert(common.AlignedTo8(len(data)), "Bitmap bytes length must be aligned to 8")
+
+	numWords := (numBits + 63) / 64
+	common.Assert(len(data) >= numWords*8, "bitmap buffer too small")
+
+	ptr := unsafe.Pointer(&data[0])
+	// Slice reference cast to uint64
+	words := unsafe.Slice((*uint64)(ptr), numWords)
+
+	return Bitmap{
+		words:   words,
+		numBits: numBits,
+	}
+}
+
+// SetBit sets the bit at index i to the given value.
+// Returns the previous value of the bit.
+func (b *Bitmap) SetBit(i int, on bool) (originalValue bool) {
+	// 64 bits per word.
+	wordIdx := i / 64
+	wordOffset := i % 64
+	bitmask := uint64(1) << wordOffset
+
+	originalValue = (b.words[wordIdx] & bitmask) != 0
+
+	if on {
+		b.words[wordIdx] |= bitmask
+	} else {
+		b.words[wordIdx] &^= bitmask
+	}
+
+	return
+}
+
+// LoadBit returns the value of the bit at index i.
+func (b *Bitmap) LoadBit(i int) bool {
+	wordIdx := i / 64
+	wordOffset := i % 64
+	bitmask := uint64(1) << wordOffset
+	return (b.words[wordIdx] & bitmask) != 0
+}
+
+// FindFirstZero searches for the first bit set to 0 (false) in the bitmap.
+// It begins the search at startHint and scans to the end of the bitmap.
+// If no zero bit is found, it wraps around and scans from the beginning (index 0)
+// up to startHint.
+//
+// Returns the index of the first zero bit found, or -1 if the bitmap is entirely full.
+func (b *Bitmap) FindFirstZero(startHint int) int {
+	// Ensure caller provides adequate start hint.
+	common.Assert(startHint >= 0 && startHint < b.numBits, "Start hint must be in [0, numBits)")
+
+	idx := b.scanBits(startHint, b.numBits)
+	if idx < 0 {
+		idx = b.scanBits(0, startHint)
+	}
+	return idx
+}
+
+// scanBits returns the index of the first 0 bit in [lo, hi), or -1 if there is none.
+// It is a helper for FindFirstZero and scans a word at a time using single-cycle compiler intrinsics.
+func (b *Bitmap) scanBits(lo int, hi int) int {
+	if lo >= hi {
+		return -1
+	}
+
+	loIdx := lo / 64
+	loOff := lo % 64
+	// Same as ceil(float(hi) / float(64)).
+	hiIdx := (hi + 63) / 64
+
+	// Mask first word.
+	// Instead of looking for 0s, look for first 1 in the inverted word.
+	invWord := ^b.words[loIdx] & (math.MaxUint64 << loOff)
+	if invWord != 0 {
+		idx := loIdx*64 + bits.TrailingZeros64(invWord)
+		if idx < hi {
+			return idx
+		}
+		// The first candidate is past hi.
+		return -1
+	}
+
+	for wordIdx, word := range b.words[loIdx+1 : hiIdx] {
+		invWord := ^word
+		if invWord == 0 {
+			continue
+		}
+
+		idx := (loIdx+1+wordIdx)*64 + bits.TrailingZeros64(invWord)
+		if idx < hi {
+			return idx
+		}
+	}
+
+	return -1
+}
