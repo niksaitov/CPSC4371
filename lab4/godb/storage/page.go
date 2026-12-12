@@ -26,6 +26,8 @@ type PageFrame struct {
 	valid    bool // False for an empty frame.
 	pinCount int  // Number of callers currently using the page.
 	dirty    bool // Modified since it was read from disk.
+
+	recoveryLSN atomic.Int64
 }
 
 // Detect system endianness -- compiler should statically replace this with a constant
@@ -49,6 +51,19 @@ func (frame *PageFrame) LSN() LSN {
 // larger than the current value.
 func (frame *PageFrame) MonotonicallyUpdateLSN(lsn LSN) {
 	// HINT: For lab 4, you may need to modify this function to ensure correct dirty page table computation
+	for {
+		old := frame.recoveryLSN.Load()
+		next := int64(lsn) + 1
+
+		if old != 0 && old <= next {
+			break
+		}
+
+		if frame.recoveryLSN.CompareAndSwap(old, next) {
+			break
+		}
+	}
+
 	ptr := (*uint64)(unsafe.Pointer(&frame.Bytes[pageOffsetLSN]))
 	newVal := uint64(lsn)
 	for {

@@ -244,5 +244,21 @@ func (txn *TransactionContext) NewUpdateRecord(rid common.RecordID, before, afte
 //
 // Hint: You do not need to worry about this function until lab 4
 func (txn *TransactionContext) BufferRecordForRecovery(r storage.LogRecord) {
-	panic("unimplemented")
+	if r.IsCLR() {
+		if txn.logRecords.len() > 0 {
+			txn.logRecords.pop()
+		}
+
+		return
+	}
+
+	switch r.RecordType() {
+	case storage.LogBeginTransaction,
+		storage.LogInsert,
+		storage.LogUpdate,
+		storage.LogDelete:
+
+		buf := txn.logRecords.allocate(r.Size())
+		storage.CreateCopy(buf, r)
+	}
 }

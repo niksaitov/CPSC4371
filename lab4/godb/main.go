@@ -17,6 +17,7 @@ import (
 	"mit.edu/dsg/godb/common"
 	"mit.edu/dsg/godb/execution"
 	"mit.edu/dsg/godb/indexing"
+	"mit.edu/dsg/godb/logging"
 	"mit.edu/dsg/godb/planner"
 	"mit.edu/dsg/godb/recovery"
 	"mit.edu/dsg/godb/storage"
@@ -33,6 +34,8 @@ type GoDB struct {
 	LockManager        *transaction.LockManager
 	IndexManager       *indexing.IndexManager
 	Planner            *planner.SQLPlanner
+	BackgroundFlusher  *recovery.BackgroundFlusher
+	CheckpointManager  *recovery.CheckpointManager
 }
 
 func NewGoDB(catalog *catalog.Catalog, storageDir, logDir string, bufferPoolSize int, truncate bool) (*GoDB, error) {
@@ -48,7 +51,14 @@ func NewGoDB(catalog *catalog.Catalog, storageDir, logDir string, bufferPoolSize
 	}
 
 	// TODO: Replace with your actual log manager implementation from lab 4
-	logManager := &storage.NoopLogManager{}
+	logManager, err := logging.NewDoubleBufferLogManager(
+		filepath.Join(logDir, "wal.log"),
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
 	bufferPool := storage.NewBufferPool(bufferPoolSize, storage.NewDiskStorageManager(storageDir), logManager)
 	lockManager := transaction.NewLockManager()
 	txnManager := transaction.NewTransactionManager(logManager, bufferPool, lockManager)
@@ -62,10 +72,35 @@ func NewGoDB(catalog *catalog.Catalog, storageDir, logDir string, bufferPoolSize
 	}
 
 	// TODO: Use an actual recovery manager once recovery is implemented in lab 4
-	recoveryManager := recovery.NewNoLogRecoveryManager(bufferPool, txnManager, catalog, tableManager, indexManager)
+	recoveryManager := recovery.NewRecoveryManager(
+		logManager,
+		bufferPool,
+		txnManager,
+		logDir,
+		catalog,
+		tableManager,
+		indexManager,
+	)
+
 	if err := recoveryManager.Recover(); err != nil {
 		return nil, err
 	}
+
+	backgroundFlusher := recovery.NewBackgroundFlusher(
+		bufferPool,
+		time.Second,
+	)
+
+	checkpointManager := recovery.NewCheckpointManager(
+		logManager,
+		bufferPool,
+		txnManager,
+		logDir,
+		5*time.Second,
+	)
+
+	backgroundFlusher.Start()
+	checkpointManager.Start()
 
 	logicalRules := []planner.LogicalRule{
 		&planner.PredicatePushDownRule{},
@@ -74,8 +109,8 @@ func NewGoDB(catalog *catalog.Catalog, storageDir, logDir string, bufferPoolSize
 	// TODO: Activate rules as you implement the relevant executors in Lab 2
 	physicalRules := []planner.PhysicalConversionRule{
 		&planner.SeqScanRule{},
-		// &planner.IndexScanRule{},
-		// &planner.IndexLookupRule{},
+		&planner.IndexScanRule{},
+		&planner.IndexLookupRule{},
 		// &planner.IndexNestedLoopJoinRule{},
 		// &planner.SortMergeJoinRule{},
 		// &planner.HashJoinRule{},
@@ -101,6 +136,8 @@ func NewGoDB(catalog *catalog.Catalog, storageDir, logDir string, bufferPoolSize
 		LockManager:        lockManager,
 		IndexManager:       indexManager,
 		Planner:            planner.NewSQLPlanner(catalog, logicalRules, physicalRules),
+		BackgroundFlusher:  backgroundFlusher,
+		CheckpointManager:  checkpointManager,
 	}, nil
 }
 
@@ -196,6 +233,9 @@ func runLoad(args []string) {
 		fmt.Fprintf(os.Stderr, "Fatal: Failed to initialize database.\nError: %v\n", err)
 		os.Exit(1)
 	}
+	defer db.LogManager.Close()
+	defer db.BackgroundFlusher.Stop()
+	defer db.CheckpointManager.Stop()
 
 	// 3. Load CSVs provided in arguments
 	fmt.Println("Loading Data...")
@@ -322,6 +362,9 @@ func runShell(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	defer db.LogManager.Close()
+	defer db.BackgroundFlusher.Stop()
+	defer db.CheckpointManager.Stop()
 
 	fmt.Println("GoDB SQL Shell")
 	fmt.Println("Type 'help' for usage, '\\q' to exit.")

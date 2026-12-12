@@ -41,7 +41,7 @@ type TransactionManager struct {
 
 // NewTransactionManager initializes the transaction manager.
 func NewTransactionManager(logManager storage.LogManager, bufferPool *storage.BufferPool, lockManager *LockManager) *TransactionManager {
-	tm := &TransactionManager{activeTxns: xsync.NewMapOf[common.TransactionID, activeTxnEntry,](), logManager: logManager, bufferPool: bufferPool, lockManager: lockManager,}
+	tm := &TransactionManager{activeTxns: xsync.NewMapOf[common.TransactionID, activeTxnEntry](), logManager: logManager, bufferPool: bufferPool, lockManager: lockManager}
 
 	tm.txnPool.New = func() interface{} {
 		return NewTestTransactionContext(lockManager, 0)
@@ -53,33 +53,36 @@ func NewTransactionManager(logManager storage.LogManager, bufferPool *storage.Bu
 // Begin starts a new transaction and returns the initialized context.
 
 func (tm *TransactionManager) Begin() (
-    *TransactionContext,
-    error,
+	*TransactionContext,
+	error,
 ) {
-    // Generate a unique transaction ID.
-    tid := common.TransactionID(tm.nextTxnID.Add(1))
+	// Generate a unique transaction ID.
+	tid := common.TransactionID(tm.nextTxnID.Add(1))
 
-    // Get a recycled or new transaction context.
-    txn := tm.txnPool.Get().(*TransactionContext)
-    txn.Reset(tid)
+	// Get a recycled or new transaction context.
+	txn := tm.txnPool.Get().(*TransactionContext)
+	txn.Reset(tid)
 
-    // Write BEGIN to the log.
-    record := txn.NewBeginTransactionRecord()
+	tm.snapshotMu.RLock()
+	defer tm.snapshotMu.RUnlock()
 
-    lsn, err := tm.logManager.Append(record)
-    if err != nil {
-        txn.Reset(0)
-        tm.txnPool.Put(txn)
-        return nil, err
-    }
+	// Write BEGIN to the log.
+	record := txn.NewBeginTransactionRecord()
 
-    // Remember that this transaction is active.
-    tm.activeTxns.Store(tid, activeTxnEntry{
-        txn:      txn,
-        startLsn: lsn,
-    })
+	lsn, err := tm.logManager.Append(record)
+	if err != nil {
+		txn.Reset(0)
+		tm.txnPool.Put(txn)
+		return nil, err
+	}
 
-    return txn, nil
+	// Remember that this transaction is active.
+	tm.activeTxns.Store(tid, activeTxnEntry{
+		txn:      txn,
+		startLsn: lsn,
+	})
+
+	return txn, nil
 }
 
 // Commit completes a transaction and makes its effects durable and visible.
@@ -95,23 +98,23 @@ func (tm *TransactionManager) Begin() (
 // touches ~139 call sites, including student-facing code, and these tests
 // are already shipped in the autograder.
 func (tm *TransactionManager) Commit(txn *TransactionContext) error {
-    tid := txn.ID()
+	tid := txn.ID()
 
-    tm.snapshotMu.RLock()
-    defer tm.snapshotMu.RUnlock()
+	tm.snapshotMu.RLock()
+	defer tm.snapshotMu.RUnlock()
 
-    // Write the commit record.
-    record := txn.NewCommitRecord()
-    lsn, err := tm.logManager.Append(record)
-    if err != nil {
-        return err
-    }
+	// Write the commit record.
+	record := txn.NewCommitRecord()
+	lsn, err := tm.logManager.Append(record)
+	if err != nil {
+		return err
+	}
 
-    // The commit must be durable before releasing locks.
-    err = tm.logManager.WaitUntilFlushed(lsn)
-    if err != nil {
-        return err
-    }
+	// The commit must be durable before releasing locks.
+	err = tm.logManager.WaitUntilFlushed(lsn)
+	if err != nil {
+		return err
+	}
 
 	// Execute In-Memory changes (Indexes) after flushed. Think about how this should interleave with the commit logic.
 	for _, task := range txn.commitActions {
@@ -119,14 +122,14 @@ func (tm *TransactionManager) Commit(txn *TransactionContext) error {
 	}
 
 	// Remove the transaction from the active set.
-    tm.activeTxns.Delete(tid)
+	tm.activeTxns.Delete(tid)
 
-    // Release all locks.
-    txn.ReleaseAllLocks()
+	// Release all locks.
+	txn.ReleaseAllLocks()
 
-    // Reuse transaction context later.
-    txn.Reset(0)
-    tm.txnPool.Put(txn)
+	// Reuse transaction context later.
+	txn.Reset(0)
+	tm.txnPool.Put(txn)
 
 	return nil
 }
@@ -137,21 +140,21 @@ func (tm *TransactionManager) Commit(txn *TransactionContext) error {
 
 // Abort stops a transaction and ensures its effects are rolled back
 func (tm *TransactionManager) Abort(txn *TransactionContext) error {
-    fmt.Printf("Aborting transaction %d\n", txn.ID())
+	fmt.Printf("Aborting transaction %d\n", txn.ID())
 
-    // Step 1: Undo heap changes in reverse order.
-    // Save the count because undoRecord adds new CLR records.
-    count := txn.logRecords.len()
+	// Step 1: Undo heap changes in reverse order.
+	// Save the count because undoRecord adds new CLR records.
+	count := txn.logRecords.len()
 
-    for i := count - 1; i >= 0; i-- {
-        record := txn.logRecords.get(i)
+	for i := count - 1; i >= 0; i-- {
+		record := txn.logRecords.get(i)
 
-        err := tm.undoRecord(txn, record)
-        if err != nil {
-            return err
-        }
-    }	
-	
+		err := tm.undoRecord(txn, record)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Rollback In-Memory changes (Indexes)
 	// YOU SHOULD NOT NEED TO MODIFY THIS LOGIC
 	for i := len(txn.abortActions) - 1; i >= 0; i-- {
@@ -163,26 +166,26 @@ func (tm *TransactionManager) Abort(txn *TransactionContext) error {
 	// Add your implementation here
 
 	// Step 3: Append the Abort record.
-    tm.snapshotMu.RLock()
-    defer tm.snapshotMu.RUnlock()
+	tm.snapshotMu.RLock()
+	defer tm.snapshotMu.RUnlock()
 
-    record := txn.NewAbortRecord()
-    _, err := tm.logManager.Append(record)
-    if err != nil {
-        return err
-    }
+	record := txn.NewAbortRecord()
+	_, err := tm.logManager.Append(record)
+	if err != nil {
+		return err
+	}
 
-    // Step 4: Remove the transaction from the active map.
-    tm.activeTxns.Delete(txn.ID())
+	// Step 4: Remove the transaction from the active map.
+	tm.activeTxns.Delete(txn.ID())
 
-    // Step 5: Release all locks.
-    txn.ReleaseAllLocks()
+	// Step 5: Release all locks.
+	txn.ReleaseAllLocks()
 
-    // Step 6: Reset and reuse the context.
-    txn.Reset(0)
-    tm.txnPool.Put(txn)
+	// Step 6: Reset and reuse the context.
+	txn.Reset(0)
+	tm.txnPool.Put(txn)
 
-    return nil
+	return nil
 }
 
 // RestartTransactionForRecovery is used during database recovery (ARIES Redo phase).
@@ -190,7 +193,15 @@ func (tm *TransactionManager) Abort(txn *TransactionContext) error {
 //
 // Hint: You do not need to worry about this function until lab 4
 func (tm *TransactionManager) RestartTransactionForRecovery(txnId common.TransactionID) *TransactionContext {
-	panic("unimplemented")
+	txn := tm.txnPool.Get().(*TransactionContext)
+	txn.Reset(txnId)
+
+	tm.activeTxns.Store(txnId, activeTxnEntry{
+		txn:      txn,
+		startLsn: 0,
+	})
+
+	return txn
 }
 
 // ATTEntry represents a snapshot of an active transaction for the Active Transaction Table (ATT).
@@ -203,76 +214,97 @@ type ATTEntry struct {
 //
 // Hint: You do not need to worry about this function until lab 4
 func (tm *TransactionManager) GetActiveTransactionsSnapshot() []ATTEntry {
-	panic("unimplemented")
+	tm.snapshotMu.Lock()
+	defer tm.snapshotMu.Unlock()
+
+	entries := make([]ATTEntry, 0)
+
+	tm.activeTxns.Range(func(id common.TransactionID, entry activeTxnEntry) bool {
+		entries = append(entries, ATTEntry{
+			ID:       id,
+			StartLSN: entry.startLsn,
+		})
+
+		return true
+	})
+
+	return entries
 }
 
-
 func (tm *TransactionManager) undoRecord(
-    txn *TransactionContext,
-    record storage.LogRecord,
+	txn *TransactionContext,
+	record storage.LogRecord,
 ) error {
-    recordType := record.RecordType()
+	recordType := record.RecordType()
 
-    // Only these three record types need undo.
-    if recordType != storage.LogInsert &&
-        recordType != storage.LogDelete &&
-        recordType != storage.LogUpdate {
-        return nil
-    }
+	// Only these three record types need undo.
+	if recordType != storage.LogInsert &&
+		recordType != storage.LogDelete &&
+		recordType != storage.LogUpdate {
+		return nil
+	}
 
-    rid := record.RID()
+	rid := record.RID()
 
-    // Get the page that was modified.
-    frame, err := tm.bufferPool.GetPage(rid.PageID)
-    if err != nil {
-        return err
-    }
+	// Get the page that was modified.
+	frame, err := tm.bufferPool.GetPage(rid.PageID)
+	if err != nil {
+		return err
+	}
 
-    frame.PageLatch.Lock()
+	frame.PageLatch.Lock()
 
-    // Create the matching compensation record.
-    var clr storage.LogRecord
+	// Create the matching compensation record.
+	var clr storage.LogRecord
 
-    switch recordType {
-    case storage.LogInsert:
-        clr = txn.NewInsertCLR(record)
+	switch recordType {
+	case storage.LogInsert:
+		clr = txn.NewInsertCLR(record)
 
-    case storage.LogDelete:
-        clr = txn.NewDeleteCLR(record)
+	case storage.LogDelete:
+		clr = txn.NewDeleteCLR(record)
 
-    case storage.LogUpdate:
-        clr = txn.NewUpdateCLR(record)
-    }
+	case storage.LogUpdate:
+		clr = txn.NewUpdateCLR(record)
+	}
 
-    // Log the undo BEFORE changing the data.
-    lsn, err := tm.logManager.Append(clr)
-    if err != nil {
-        frame.PageLatch.Unlock()
-        tm.bufferPool.UnpinPage(frame, false)
-        return err
-    }
+	// Log the undo BEFORE changing the data.
+	lsn, err := tm.logManager.Append(clr)
+	if err != nil {
+		frame.PageLatch.Unlock()
+		tm.bufferPool.UnpinPage(frame, false)
+		return err
+	}
 
-    // Update the page's LSN.
-    frame.MonotonicallyUpdateLSN(lsn)
+	// Update the page's LSN.
+	frame.MonotonicallyUpdateLSN(lsn)
 
-    hp := frame.AsHeapPage()
+	hp := frame.AsHeapPage()
 
-    // Apply the inverse of the original operation.
-    switch recordType {
-    case storage.LogInsert:
-        hp.MarkDeleted(rid, true)
+	// Apply the inverse of the original operation.
+	switch recordType {
+	case storage.LogInsert:
+		hp.MarkDeleted(rid, true)
 
-    case storage.LogDelete:
-        hp.MarkDeleted(rid, false)
+	case storage.LogDelete:
+		hp.MarkDeleted(rid, false)
 
-    case storage.LogUpdate:
-        copy(hp.AccessTuple(rid), record.BeforeImage())
-    }
+	case storage.LogUpdate:
+		copy(hp.AccessTuple(rid), record.BeforeImage())
+	}
 
-    frame.PageLatch.Unlock()
+	frame.PageLatch.Unlock()
 
-    // We changed the page, so mark it dirty.
-    tm.bufferPool.UnpinPage(frame, true)
+	// We changed the page, so mark it dirty.
+	tm.bufferPool.UnpinPage(frame, true)
 
-    return nil
+	return nil
+}
+
+func (tm *TransactionManager) SetNextTxnID(
+	maxID common.TransactionID,
+) {
+	if uint64(maxID) > tm.nextTxnID.Load() {
+		tm.nextTxnID.Store(uint64(maxID))
+	}
 }

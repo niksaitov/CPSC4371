@@ -155,6 +155,11 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 				}
 
 				err = file.WritePage(int(oldID.PageNum), frame.Bytes[:])
+
+				if err == nil {
+					err = file.Sync()
+				}
+
 				if err != nil {
 					bp.pageTable.Delete(pageID)
 					frame.mu.Unlock()
@@ -169,6 +174,7 @@ func (bp *BufferPool) GetPage(pageID common.PageID) (*PageFrame, error) {
 		frame.pageID = pageID
 		frame.valid = false
 		frame.dirty = false
+		frame.recoveryLSN.Store(0)
 
 		// Get the file and read in the new page.
 		file, err := bp.storageManager.GetDBFile(pageID.Oid)
@@ -226,6 +232,7 @@ func (bp *BufferPool) FlushAllPages() error {
 		}
 
 		pageID := frame.pageID
+
 		file, err := bp.storageManager.GetDBFile(pageID.Oid)
 		if err != nil {
 			frame.mu.Unlock()
@@ -234,6 +241,7 @@ func (bp *BufferPool) FlushAllPages() error {
 
 		// The page may be pinned, so latch it before reading its LSN.
 		frame.PageLatch.RLock()
+
 		err = bp.logManager.WaitUntilFlushed(frame.LSN())
 		if err != nil {
 			frame.PageLatch.RUnlock()
@@ -242,14 +250,22 @@ func (bp *BufferPool) FlushAllPages() error {
 		}
 
 		err = file.WritePage(int(pageID.PageNum), frame.Bytes[:])
-		frame.PageLatch.RUnlock()
-		if err != nil {
-			frame.mu.Unlock()
-			return err
+
+		if err == nil {
+			err = file.Sync()
 		}
 
-		frame.dirty = false
+		if err == nil {
+			frame.recoveryLSN.Store(0)
+			frame.dirty = false
+		}
+
+		frame.PageLatch.RUnlock()
 		frame.mu.Unlock()
+
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -261,5 +277,29 @@ func (bp *BufferPool) FlushAllPages() error {
 // Hint: You do not need to worry about this function until lab 4
 func (bp *BufferPool) GetDirtyPageTableSnapshot() map[common.PageID]LSN {
 	// You will not need to implement this until lab4
-	panic("unimplemented")
+	snapshot := make(map[common.PageID]LSN)
+
+	for i := range bp.frames {
+		frame := &bp.frames[i]
+
+		frame.mu.Lock()
+
+		if frame.valid {
+			frame.PageLatch.RLock()
+
+			rec := frame.recoveryLSN.Load()
+
+			if rec != 0 {
+				snapshot[frame.pageID] = LSN(rec - 1)
+			} else if frame.dirty {
+				snapshot[frame.pageID] = frame.LSN()
+			}
+
+			frame.PageLatch.RUnlock()
+		}
+
+		frame.mu.Unlock()
+	}
+
+	return snapshot
 }

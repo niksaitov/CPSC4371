@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"encoding/binary"
 
 	"mit.edu/dsg/godb/catalog"
 	"mit.edu/dsg/godb/common"
@@ -116,9 +117,14 @@ func (tableHeap *TableHeap) tryInsert(pageNum int32, row storage.RawTuple, txn *
 	}
 
 	frame.PageLatch.Lock()
+
+	if binary.LittleEndian.Uint16(frame.Bytes[10:12]) == 0 {
+		storage.InitializeHeapPage(tableHeap.desc, frame)
+	}
+
 	hp := frame.AsHeapPage()
 	slot := hp.FindFreeSlot()
-
+	
 	if slot == -1 {
 		frame.PageLatch.Unlock()
 		tableHeap.bufferPool.UnpinPage(frame, false)
@@ -226,12 +232,19 @@ func (tableHeap *TableHeap) accessLive(rid common.RecordID, write bool) (frame *
 		tableHeap.bufferPool.UnpinPage(frame, dirty)
 	}
 	if write {
-		frame.PageLatch.Lock()
+    	frame.PageLatch.Lock()
 	} else {
-		frame.PageLatch.RLock()
+    	frame.PageLatch.RLock()
+	}
+
+	// An allocated disk page may not have been initialized yet.
+	if binary.LittleEndian.Uint16(frame.Bytes[10:12]) == 0 {
+    	release(false)
+    	return nil, nil, ErrTupleNotFound
 	}
 
 	hp := frame.AsHeapPage()
+
 	switch {
 	case rid.Slot < 0 || int(rid.Slot) >= hp.NumSlots() || !hp.IsAllocated(rid):
 		err = ErrTupleNotFound
@@ -452,6 +465,18 @@ func (it *TableHeapIterator) Next() bool {
 
 		// Latch the page and scan its slots.
 		it.currentPage.PageLatch.RLock()
+
+		if binary.LittleEndian.Uint16(it.currentPage.Bytes[10:12]) == 0 {
+			it.currentPage.PageLatch.RUnlock()
+			it.tableHeap.bufferPool.UnpinPage(it.currentPage, false)
+
+			it.currentPage = nil
+			it.rid.PageID.PageNum++
+			it.rid.Slot = -1
+
+			continue
+		}
+
 		heapPage := it.currentPage.AsHeapPage()
 
 		for {
