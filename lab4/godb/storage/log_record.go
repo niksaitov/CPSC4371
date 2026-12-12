@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 
 	"mit.edu/dsg/godb/common"
 )
@@ -117,7 +118,9 @@ func (r LogRecord) WriteToLog(buffer []byte) {
 	common.Assert(len(buffer) >= r.Size(), "buffer allocated must be large enough fo the record")
 	copy(buffer, r.data)
 	binary.LittleEndian.PutUint16(buffer[offsetSize:], uint16(r.Size()))
-	// TODO: implement checksum here for lab 4
+	// The checksum covers everything after the checksum field: [offsetType, Size()).
+	checksum := crc32.ChecksumIEEE(buffer[offsetType:r.Size()])
+	binary.LittleEndian.PutUint32(buffer[offsetChecksum:], checksum)
 }
 
 var ErrCorruptedLogRecord = fmt.Errorf("log record corrupted: checksum mismatch")
@@ -125,7 +128,56 @@ var ErrCorruptedLogRecord = fmt.Errorf("log record corrupted: checksum mismatch"
 // AsVerifiedLogRecord parses a raw byte slice into a LogRecord and verifies its checksum.
 // It returns an ErrCorruptedLogRecord if the data is too short or the checksum does not match.
 func AsVerifiedLogRecord(data []byte) (LogRecord, error) {
-	panic("unimplemented")
+	// The header must be fully present before any field can be trusted.
+	if len(data) < logRecordHeaderSize {
+		return LogRecord{}, ErrCorruptedLogRecord
+	}
+
+	// A torn size field can claim a length that is too small to hold a header or
+	// larger than the bytes actually available.
+	size := int(binary.LittleEndian.Uint16(data[offsetSize:]))
+	if size < logRecordHeaderSize || size > len(data) {
+		return LogRecord{}, ErrCorruptedLogRecord
+	}
+	data = data[:size]
+
+	// The checksum covers every byte after the checksum field.
+	stored := binary.LittleEndian.Uint32(data[offsetChecksum:])
+	if crc32.ChecksumIEEE(data[offsetType:]) != stored {
+		return LogRecord{}, ErrCorruptedLogRecord
+	}
+
+	// Additional defence:
+	// even with a matching checksum, reject records whose type or
+	// length is inconsistent with the layout, so accessors never read out of bounds.
+	if !hasValidLayout(LogRecordType(binary.LittleEndian.Uint16(data[offsetType:])), size) {
+		return LogRecord{}, ErrCorruptedLogRecord
+	}
+
+	return LogRecord{data: data}, nil
+}
+
+// hasValidLayout reports whether a record of type t can legally have the given total size.
+func hasValidLayout(t LogRecordType, size int) bool {
+	const txnRecordSize = logRecordHeaderSize + 8
+	const ridRecordSize = txnRecordSize + common.RecordIDSize
+	switch t {
+	case LogBeginTransaction, LogCommit, LogAbort:
+		return size == txnRecordSize
+	case LogInsertCLR, LogDelete, LogDeleteCLR:
+		return size == ridRecordSize
+	case LogInsert, LogUpdateCLR:
+		return size >= ridRecordSize
+	case LogUpdate:
+		// After- and before-images are the same length.
+		return size >= ridRecordSize && (size-ridRecordSize)%2 == 0
+	case LogBeginCheckpoint:
+		return size == logRecordHeaderSize
+	case LogEndCheckpoint:
+		return size >= logRecordHeaderSize
+	default:
+		return false
+	}
 }
 
 // AsLogRecord wraps a raw byte slice as a LogRecord without performing verification.
