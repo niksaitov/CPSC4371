@@ -1,8 +1,6 @@
 package logging
 
 import (
-	"bufio"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -94,33 +92,7 @@ func validLogEnd(file *os.File) (int64, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	reader := bufio.NewReader(file)
-	var offset int64
-	buf := make([]byte, 0, 1<<16)
-	for {
-		sizeBytes, err := reader.Peek(2)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return offset, nil
-			}
-			return 0, err
-		}
-		size := int(binary.LittleEndian.Uint16(sizeBytes))
-		if size == 0 {
-			return offset, nil
-		}
-		buf = buf[:size]
-		if _, err := io.ReadFull(reader, buf); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return offset, nil
-			}
-			return 0, err
-		}
-		if _, err := storage.AsVerifiedLogRecord(buf); err != nil {
-			return offset, nil
-		}
-		offset += int64(size)
-	}
+	return endOfValidLog(file)
 }
 
 // truncateTornTail cuts the file down to end if anything follows it.
